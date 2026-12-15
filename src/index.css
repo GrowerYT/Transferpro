@@ -1,0 +1,226 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Fraunces', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Core Retail Palette Tokens */
+    --surface-cream: #fbf8f1;
+    --surface-cream-elevated: #f4eee2;
+    --surface-cream-muted: #ede6d8;
+    --surface-blueprint: #f1f5f9;
+    --ink-primary: #1c2430;
+    --ink-secondary: #394657;
+    --ink-muted: #556373;
+    --accent-forest: #183a34;
+    --accent-forest-hover: #132f2a;
+    --accent-amber: #b45309;
+    --accent-brass: #d4a853;
+    --border-warm: #dfd6c5;
+    --border-card: #e5ddd0;
+
+    /* Compositor Motion Tokens */
+    --dur-micro: 120ms;
+    --dur-control: 170ms;
+    --dur-panel: 220ms;
+    --dur-modal: 240ms;
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #dce9f2;
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+    user-select: none;
+  }
+
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent-forest);
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+.focus-ring-light:focus-visible {
+  outline-color: #e6be67;
+}
+
+/* Tactile Micro-Interaction & Card Feedback (Compositor-Safe) */
+.ui-btn {
+  transition:
+    transform var(--dur-micro) var(--ease-out-expo),
+    background-color var(--dur-control) ease,
+    border-color var(--dur-control) ease,
+    color var(--dur-control) ease,
+    box-shadow var(--dur-control) ease;
+}
+
+.ui-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.ui-card-interactive {
+  transition:
+    transform var(--dur-micro) var(--ease-out-expo),
+    border-color var(--dur-control) ease,
+    background-color var(--dur-control) ease,
+    box-shadow var(--dur-control) ease;
+}
+
+.ui-card-interactive:hover {
+  box-shadow: 0 8px 20px -10px rgba(24, 58, 52, 0.22);
+}
+
+.ui-card-interactive:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Entrance Keyframes */
+@keyframes ui-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ui-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ui-slide-up-sheet {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ui-toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes ui-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ui-anim-fade-up {
+  animation: ui-fade-up var(--dur-panel) var(--ease-out-expo) both;
+}
+
+.ui-anim-scale {
+  animation: ui-scale-in var(--dur-control) var(--ease-out-expo) both;
+}
+
+.ui-anim-sheet {
+  animation: ui-slide-up-sheet var(--dur-modal) var(--ease-out-expo) both;
+}
+
+.ui-anim-toast {
+  animation: ui-toast-in var(--dur-control) var(--ease-out-expo) both;
+}
+
+.ui-anim-backdrop {
+  animation: ui-backdrop-in var(--dur-control) ease-out both;
+}
+
+/* Range Slider Refinement */
+.ui-slider {
+  height: 6px;
+  border-radius: 9999px;
+  accent-color: var(--accent-forest);
+}
+
+/* Custom subtle scrollbars for drawers */
+.drawer-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.drawer-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.drawer-scroll::-webkit-scrollbar-thumb {
+  background: rgba(28, 36, 48, 0.18);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-anim-fade-up,
+  .ui-anim-scale,
+  .ui-anim-sheet,
+  .ui-anim-toast,
+  .ui-anim-backdrop {
+    animation: none !important;
+  }
+
+  .ui-btn,
+  .ui-card-interactive {
+    transition-duration: 0.01ms !important;
+  }
+
+  .ui-btn:active:not(:disabled),
+  .ui-card-interactive:active:not(:disabled) {
+    transform: none !important;
+  }
+}

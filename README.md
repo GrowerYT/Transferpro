@@ -1,11 +1,20 @@
-<div align="center">
+# CapitalTycoon Casino Visual Motion Patch
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+This patch updates `src/components/casino/casinoTextures.tsx` only.
 
-  <h1>Built with AI Studio</h2>
+## Included
+- Animated dashed ring on all three casino chip denominations.
+- Shared motion layer on all 13 existing game covers: a slow rotating orbit ring, pulsing glint, drifting highlight, and floating sparkle.
+- Gentle scale breathing on the slot-symbol SVG renderer.
+- No new runtime dependencies; the game rules, RTP definitions, wallet accounting, and server-settled outcomes are untouched.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Apply and verify
+From the repository root:
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+```bash
+git apply casino-visual-motion-update.patch
+npm test
+npm run build
+```
 
-</div>
+The GitHub connector rejected both branch creation and file updates with HTTP 403 (`Resource not accessible by integration`). The patch is therefore prepared but has **not** been committed to the remote repository. The Canva image-generation request was started separately; it creates a visual concept, not production-ready per-game sprite files.

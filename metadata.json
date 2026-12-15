@@ -1,0 +1,6 @@
+{
+  "name": "Retail Tycoon",
+  "description": "Mobile-first 3D retail store management simulation with manual restocking, fixture layout, staff assignment, and offline local saves.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

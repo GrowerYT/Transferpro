@@ -1,0 +1,10 @@
+{
+  "name": "Cornerstone Market — Retail Tycoon",
+  "short_name": "Retail Tycoon",
+  "description": "Mobile-first 3D retail simulation and store management web game.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1e293b",
+  "orientation": "any"
+}
