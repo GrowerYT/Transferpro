@@ -1,31 +1,50 @@
 import {
-  createEmptyBuildInventory,
+  CATEGORY_LIST,
+  CHUNK_SIZE,
   FIXTURES,
   LEGACY_V1_SKU_MAP,
+  MINUTES_PER_DAY,
   PRODUCT_LIST,
   PRODUCTS,
+  STARTER_CHUNKS,
+  STARTER_UNLOCKED_CATEGORIES,
   STORE_TIERS,
+  WEATHER_LIST,
+  WORLD_CHUNKS,
+  createEmptyBuildInventory,
 } from './catalog';
 import { depositStockToCompatibleRacks } from './inventory';
 import {
   canPlaceFixture,
+  chunkKey,
   createStarterTopology,
   detectRooms,
+  edgeKey,
   getFixtureCells,
+  parseChunkKey,
+  syncFloorZeroMirror,
   syncTileZonesFromRooms,
+  syncTopologyPerimeters,
+  tileKey,
 } from './rooms';
 import { clampPriceCents, toCents } from './rng';
 import { createInitialState, SAVE_VERSION } from './simulation';
 import type {
+  CategoryId,
+  Customer,
   DailyReport,
+  EdgeType,
   Employee,
   EmployeeTask,
   FixtureType,
   PlacedFixture,
   ProductId,
+  RoomZone,
   RotationQuarter,
   StoreState,
+  StoreTopology,
   UserSettings,
+  WeatherKind,
 } from './types';
 
 export const SAVE_STORAGE_KEY_V2 = 'retail_tycoon_save_v2';
@@ -104,11 +123,11 @@ function isLegacyV1Payload(obj: unknown): obj is LegacyV1State {
   );
 }
 
-function isV2Payload(obj: unknown): obj is Partial<StoreState> {
+function isV2OrV3Payload(obj: unknown): obj is Partial<StoreState> {
   if (!obj || typeof obj !== 'object') return false;
   const p = obj as Record<string, unknown>;
   return (
-    p.version === SAVE_VERSION &&
+    (p.version === 2 || p.version === SAVE_VERSION) &&
     typeof p.cashCents === 'number' &&
     Array.isArray(p.fixtures) &&
     typeof p.topology === 'object' &&
@@ -116,17 +135,166 @@ function isV2Payload(obj: unknown): obj is Partial<StoreState> {
   );
 }
 
+function createLegacyScratchTopology(gridWidth: number, gridDepth: number): StoreTopology {
+  const horizontalEdges: Record<string, EdgeType> = {};
+  const verticalEdges: Record<string, EdgeType> = {};
+  const tileZones: Record<string, RoomZone> = {};
+  const mid = Math.floor(gridWidth / 2);
+  const doorLeft = mid - 1;
+  const doorRight = mid;
+
+  for (let x = 0; x < gridWidth; x++) {
+    horizontalEdges[edgeKey(x, 0)] = 'exterior_wall';
+    horizontalEdges[edgeKey(x, gridDepth)] =
+      x === doorLeft || x === doorRight ? 'entrance_door' : 'exterior_wall';
+    for (let z = 1; z < gridDepth; z++) {
+      horizontalEdges[edgeKey(x, z)] = 'open';
+    }
+  }
+  for (let z = 0; z < gridDepth; z++) {
+    verticalEdges[edgeKey(0, z)] = 'exterior_wall';
+    verticalEdges[edgeKey(gridWidth, z)] = 'exterior_wall';
+    for (let x = 1; x < gridWidth; x++) {
+      verticalEdges[edgeKey(x, z)] = 'open';
+    }
+  }
+  verticalEdges[edgeKey(4, 0)] = 'wall';
+  verticalEdges[edgeKey(4, 1)] = 'wall';
+  horizontalEdges[edgeKey(0, 2)] = 'wall';
+  horizontalEdges[edgeKey(1, 2)] = 'door';
+  horizontalEdges[edgeKey(2, 2)] = 'wall';
+  horizontalEdges[edgeKey(3, 2)] = 'wall';
+  for (let x = 0; x < gridWidth; x++) {
+    for (let z = 0; z < gridDepth; z++) {
+      tileZones[tileKey(x, z)] = x <= 3 && z <= 1 ? 'storage' : 'retail';
+    }
+  }
+  return {
+    gridWidth,
+    gridDepth,
+    ownedChunks: [...STARTER_CHUNKS],
+    minTileX: 0,
+    maxTileX: gridWidth - 1,
+    minTileZ: 0,
+    maxTileZ: gridDepth - 1,
+    unlockedFloors: 1,
+    floors: { 0: { horizontalEdges, verticalEdges, tileZones } },
+    horizontalEdges,
+    verticalEdges,
+    tileZones,
+    topologyVersion: 1,
+  };
+}
+
 /**
- * Reconciles every structural and accounting invariant on a loaded v2 state:
- * - Finite integer-cent balances
- * - Clamped prices for all 179 SKUs
+ * Lifts a v2 (pre-chunk, origin at 0,0) topology + coordinates by (+20, +20) into v3 10x10 chunks.
+ */
+function upgradeLegacyV2TopologyToChunks(rawTopo: Partial<StoreTopology>): {
+  topology: StoreTopology;
+  offset: number;
+} {
+  const offset = 20;
+  const oldW = Math.max(10, Math.min(30, Math.floor(rawTopo.gridWidth ?? 10)));
+  const oldD = Math.max(10, Math.min(30, Math.floor(rawTopo.gridDepth ?? 10)));
+  const chunksX = Math.max(2, Math.ceil(oldW / CHUNK_SIZE));
+  const chunksZ = Math.max(2, Math.ceil(oldD / CHUNK_SIZE));
+
+  const ownedChunks: string[] = [];
+  for (let cx = 4; cx < Math.min(WORLD_CHUNKS, 4 + chunksX); cx++) {
+    for (let cz = 4; cz < Math.min(WORLD_CHUNKS, 4 + chunksZ); cz++) {
+      ownedChunks.push(chunkKey(cx, cz));
+    }
+  }
+
+  const horizontalEdges: Record<string, EdgeType> = {};
+  const verticalEdges: Record<string, EdgeType> = {};
+  const tileZones: Record<string, RoomZone> = {};
+
+  const oldH = rawTopo.horizontalEdges ?? {};
+  for (const [k, edge] of Object.entries(oldH)) {
+    if (edge === 'wall' || edge === 'door') {
+      const { cx: ox, cz: oz } = parseChunkKey(k);
+      horizontalEdges[edgeKey(ox + offset, oz + offset)] = edge;
+    }
+  }
+  const oldV = rawTopo.verticalEdges ?? {};
+  for (const [k, edge] of Object.entries(oldV)) {
+    if (edge === 'wall' || edge === 'door') {
+      const { cx: ox, cz: oz } = parseChunkKey(k);
+      verticalEdges[edgeKey(ox + offset, oz + offset)] = edge;
+    }
+  }
+  const oldZones = rawTopo.tileZones ?? {};
+  for (const [k, zone] of Object.entries(oldZones)) {
+    const { cx: ox, cz: oz } = parseChunkKey(k);
+    tileZones[tileKey(ox + offset, oz + offset)] = zone === 'storage' ? 'storage' : 'retail';
+  }
+
+  const baseTopo = syncTopologyPerimeters({
+    gridWidth: chunksX * CHUNK_SIZE,
+    gridDepth: chunksZ * CHUNK_SIZE,
+    ownedChunks,
+    minTileX: 20,
+    maxTileX: 20 + chunksX * CHUNK_SIZE - 1,
+    minTileZ: 20,
+    maxTileZ: 20 + chunksZ * CHUNK_SIZE - 1,
+    unlockedFloors: 1,
+    floors: {
+      0: { horizontalEdges, verticalEdges, tileZones },
+    },
+    horizontalEdges,
+    verticalEdges,
+    tileZones,
+    topologyVersion: Math.max(1, rawTopo.topologyVersion ?? 1),
+  });
+
+  return { topology: baseTopo, offset };
+}
+
+/**
+ * Reconciles every structural and accounting invariant on a loaded v2/v3 state:
+ * - Losslessly uplifts v2 (0..W-1) coordinates into v3 10x10 chunk coordinates (+20, +20)
+ * - Idempotent when already v3 (has `ownedChunks` and `floors`)
  * - Recomputes rack.reservedIncomingUnits strictly from active orders[].rackAllocations
- * - Strips unknown SKU IDs & rebuilds room topology cleanly
  */
 export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState {
   const base = createInitialState();
   const level = (rawState.storeLevel === 2 || rawState.storeLevel === 3 ? rawState.storeLevel : 1) as 1 | 2 | 3;
-  const tier = STORE_TIERS[level];
+
+  const isLegacyV2Layout =
+    !rawState.topology ||
+    !Array.isArray((rawState.topology as StoreTopology).ownedChunks) ||
+    (rawState.topology as StoreTopology).ownedChunks.length === 0;
+
+  let coordOffset = 0;
+  let initialTopo: StoreTopology;
+
+  if (isLegacyV2Layout && rawState.topology) {
+    const upgraded = upgradeLegacyV2TopologyToChunks(rawState.topology);
+    initialTopo = upgraded.topology;
+    coordOffset = upgraded.offset;
+  } else if (rawState.topology && Array.isArray(rawState.topology.ownedChunks)) {
+    const rawT = rawState.topology;
+    const ownedChunks = Array.from(new Set(rawT.ownedChunks)).sort();
+    const unlockedFloors = (
+      rawT.unlockedFloors === 2 || rawT.unlockedFloors === 3 ? rawT.unlockedFloors : 1
+    ) as 1 | 2 | 3;
+    const rawFloors = rawT.floors ?? {
+      0: {
+        horizontalEdges: rawT.horizontalEdges ?? {},
+        verticalEdges: rawT.verticalEdges ?? {},
+        tileZones: rawT.tileZones ?? {},
+      },
+    };
+    initialTopo = syncTopologyPerimeters({
+      ...rawT,
+      ownedChunks,
+      unlockedFloors,
+      floors: rawFloors,
+    });
+  } else {
+    initialTopo = createStarterTopology();
+  }
 
   const pricesBySkuCents: Record<ProductId, number> = { ...base.pricesBySkuCents };
   if (rawState.pricesBySkuCents && typeof rawState.pricesBySkuCents === 'object') {
@@ -138,6 +306,7 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
     }
   }
 
+  const unlockedFloors = initialTopo.unlockedFloors ?? 1;
   const fixtures: PlacedFixture[] = Array.isArray(rawState.fixtures)
     ? rawState.fixtures
         .filter((f) => f && typeof f.id === 'string' && f.type in FIXTURES)
@@ -161,11 +330,13 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
               }
             }
           }
+          const rawFloor = typeof f.floor === 'number' ? Math.floor(f.floor) : 0;
           return {
             id: f.id,
             type: f.type,
-            gridX: Math.floor(f.gridX || 0),
-            gridZ: Math.floor(f.gridZ || 0),
+            floor: Math.max(0, Math.min(unlockedFloors - 1, rawFloor)),
+            gridX: Math.floor((f.gridX || 0) + coordOffset),
+            gridZ: Math.floor((f.gridZ || 0) + coordOffset),
             rotation: ((f.rotation ?? 0) % 4) as RotationQuarter,
             slots: cleanSlots,
             storageBins: cleanBins,
@@ -176,7 +347,6 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
         })
     : base.fixtures;
 
-  // Recompute rack reservedIncomingUnits strictly from active orders
   const orders = Array.isArray(rawState.orders)
     ? rawState.orders.map((ord) => ({
         ...ord,
@@ -195,17 +365,13 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
     }
   }
 
-  const rawTopo =
-    rawState.topology &&
-    typeof rawState.topology.gridWidth === 'number' &&
-    typeof rawState.topology.gridDepth === 'number'
-      ? rawState.topology
-      : createStarterTopology(tier.gridWidth, tier.gridDepth);
+  let syncedTopo = initialTopo;
+  for (let fl = 0; fl < unlockedFloors; fl++) {
+    const rooms = detectRooms(syncedTopo, fixtures, fl);
+    syncedTopo = syncTileZonesFromRooms(syncedTopo, rooms, fl);
+  }
+  syncedTopo = syncFloorZeroMirror(syncedTopo);
 
-  const rooms = detectRooms(rawTopo, fixtures);
-  const syncedTopo = syncTileZonesFromRooms(rawTopo, rooms);
-
-  // Cleanly re-hydrate employees (returning any stale carried stock safely if mid-fetch)
   const receivingBuffer: Record<ProductId, number> = {};
   if (rawState.receivingBuffer && typeof rawState.receivingBuffer === 'object') {
     for (const [k, v] of Object.entries(rawState.receivingBuffer)) {
@@ -232,6 +398,7 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
           e.assignedTask === 'auto'
             ? e.assignedTask
             : 'idle';
+        const eFloor = typeof e.floor === 'number' ? Math.max(0, Math.min(unlockedFloors - 1, Math.floor(e.floor))) : 0;
         return {
           id: e.id,
           name: e.name || 'Associate',
@@ -239,8 +406,9 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
           resolvedTask: task === 'auto' ? 'idle' : task,
           dailyWageCents: Number.isFinite(e.dailyWageCents) ? Math.round(e.dailyWageCents) : 4000,
           shirtHex: e.shirtHex || '#0f766e',
-          x: Number.isFinite(e.x) ? e.x : 1.5,
-          z: Number.isFinite(e.z) ? e.z : 2.5,
+          x: (Number.isFinite(e.x) ? e.x : 1.5) + coordOffset,
+          z: (Number.isFinite(e.z) ? e.z : 2.5) + coordOffset,
+          floor: eFloor,
           facingY: Number.isFinite(e.facingY) ? e.facingY : 0,
           state: 'standing',
           path: [],
@@ -259,6 +427,22 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
       })
     : [];
 
+  const customers: Customer[] = Array.isArray(rawState.customers)
+    ? rawState.customers.map((c) => ({
+        ...c,
+        x: (Number.isFinite(c.x) ? c.x : 25) + coordOffset,
+        z: (Number.isFinite(c.z) ? c.z : 29) + coordOffset,
+        floor: typeof c.floor === 'number' ? Math.max(0, Math.min(unlockedFloors - 1, Math.floor(c.floor))) : 0,
+        path: Array.isArray(c.path)
+          ? c.path.map((wp) => ({
+              x: wp.x + coordOffset,
+              z: wp.z + coordOffset,
+              floor: wp.floor ?? 0,
+            }))
+          : [],
+      }))
+    : [];
+
   const buildInventory = createEmptyBuildInventory();
   if (rawState.buildInventory) {
     buildInventory.walls = Math.max(0, Math.floor(rawState.buildInventory.walls || 0));
@@ -273,6 +457,68 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
     }
   }
 
+  // Unlocked categories: preserve saved v3 list or auto-unlock legacy stocked/ordered/tier categories
+  const validCatIds = new Set(CATEGORY_LIST.map((c) => c.id));
+  const unlockedCatsSet = new Set<CategoryId>(
+    Array.isArray(rawState.unlockedCategoryIds)
+      ? rawState.unlockedCategoryIds.filter((id): id is CategoryId => validCatIds.has(id))
+      : STARTER_UNLOCKED_CATEGORIES
+  );
+  if (isLegacyV2Layout) {
+    for (const f of fixtures) {
+      for (const s of f.slots) {
+        if (PRODUCTS[s.skuId]) unlockedCatsSet.add(PRODUCTS[s.skuId].categoryId);
+      }
+      for (const [skuId, qty] of Object.entries(f.storageBins)) {
+        if (qty > 0 && PRODUCTS[skuId]) unlockedCatsSet.add(PRODUCTS[skuId].categoryId);
+      }
+    }
+    for (const [skuId, qty] of Object.entries(receivingBuffer)) {
+      if (qty > 0 && PRODUCTS[skuId]) unlockedCatsSet.add(PRODUCTS[skuId].categoryId);
+    }
+    for (const ord of orders) {
+      for (const line of ord.lines) {
+        if (PRODUCTS[line.skuId]) unlockedCatsSet.add(PRODUCTS[line.skuId].categoryId);
+      }
+    }
+    if (level >= 2) {
+      unlockedCatsSet.add('CAT-04');
+      unlockedCatsSet.add('CAT-06');
+      unlockedCatsSet.add('CAT-10');
+      unlockedCatsSet.add('CAT-11');
+      unlockedCatsSet.add('CAT-12');
+    }
+    if (level >= 3) {
+      for (const c of CATEGORY_LIST) unlockedCatsSet.add(c.id);
+    }
+  }
+
+  const seenDays = new Set<number>();
+  const rawHistory: DailyReport[] = Array.isArray(rawState.history)
+    ? rawState.history
+        .map((h) => ({
+          ...h,
+          overtimeWagesPaidCents:
+            typeof h.overtimeWagesPaidCents === 'number' ? h.overtimeWagesPaidCents : 0,
+        }))
+        .filter((h) => {
+          if (seenDays.has(h.day)) return false;
+          seenDays.add(h.day);
+          return true;
+        })
+    : [];
+
+  const rawDay = Math.max(1, Math.floor(rawState.day || 1));
+  const hadPendingV2Closing = isLegacyV2Layout && Boolean(rawState.pendingDayReport);
+  const maxHistoryDay = rawHistory.reduce((m, h) => Math.max(m, h.day), 0);
+  const resolvedDay =
+    hadPendingV2Closing || (isLegacyV2Layout && seenDays.has(rawDay))
+      ? Math.max(rawDay + 1, maxHistoryDay + 1)
+      : rawDay;
+
+  const weather: WeatherKind =
+    rawState.weather && WEATHER_LIST.includes(rawState.weather) ? rawState.weather : 'clear';
+
   return {
     ...base,
     ...rawState,
@@ -283,18 +529,39 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
     gridWidth: syncedTopo.gridWidth,
     gridDepth: syncedTopo.gridDepth,
     cashCents: Number.isFinite(rawState.cashCents) ? Math.max(0, Math.round(rawState.cashCents!)) : base.cashCents,
-    day: Math.max(1, Math.floor(rawState.day || 1)),
-    minuteOfDay: Number.isFinite(rawState.minuteOfDay) ? rawState.minuteOfDay! : base.minuteOfDay,
+    day: resolvedDay,
+    minuteOfDay: hadPendingV2Closing
+      ? base.minuteOfDay
+      : Number.isFinite(rawState.minuteOfDay)
+      ? ((rawState.minuteOfDay! % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+      : base.minuteOfDay,
     speed: rawState.speed === 2 ? 2 : 1,
     storeRating: Number.isFinite(rawState.storeRating)
       ? Math.max(1.0, Math.min(5.0, rawState.storeRating!))
       : base.storeRating,
+    operatingHourUpgrades: Number.isFinite(rawState.operatingHourUpgrades)
+      ? Math.max(0, Math.min(6, Math.floor(rawState.operatingHourUpgrades!)))
+      : 0,
+    activeFloor: Number.isFinite(rawState.activeFloor)
+      ? Math.max(0, Math.min(unlockedFloors - 1, Math.floor(rawState.activeFloor!)))
+      : 0,
+    unlockedCategoryIds: Array.from(unlockedCatsSet),
+    activeCampaign: rawState.activeCampaign ?? null,
+    reviews: Array.isArray(rawState.reviews) ? rawState.reviews.slice(0, 30) : [],
+    weather,
+    cleanliness: Number.isFinite(rawState.cleanliness)
+      ? Math.max(0, Math.min(100, rawState.cleanliness!))
+      : 100,
     topology: syncedTopo,
     player:
       rawState.player && Number.isFinite(rawState.player.x) && Number.isFinite(rawState.player.z)
         ? {
-            x: rawState.player.x,
-            z: rawState.player.z,
+            x: rawState.player.x + coordOffset,
+            z: rawState.player.z + coordOffset,
+            floor:
+              typeof rawState.player.floor === 'number'
+                ? Math.max(0, Math.min(unlockedFloors - 1, Math.floor(rawState.player.floor)))
+                : 0,
             facingY: rawState.player.facingY ?? Math.PI,
             walkPhase: 0,
             activeTask: null,
@@ -306,27 +573,38 @@ export function reconcileLoadedState(rawState: Partial<StoreState>): StoreState 
     pricesBySkuCents,
     orders,
     employees,
-    customers: Array.isArray(rawState.customers) ? rawState.customers : [],
-    history: Array.isArray(rawState.history) ? rawState.history : [],
+    customers,
+    todayRevenueCents: hadPendingV2Closing ? 0 : rawState.todayRevenueCents ?? 0,
+    todayCogsCents: hadPendingV2Closing ? 0 : rawState.todayCogsCents ?? 0,
+    todayWholesaleSpentCents: hadPendingV2Closing ? 0 : rawState.todayWholesaleSpentCents ?? 0,
+    todayBuildSpentCents: hadPendingV2Closing ? 0 : rawState.todayBuildSpentCents ?? 0,
+    todayRefundsReceivedCents: hadPendingV2Closing ? 0 : rawState.todayRefundsReceivedCents ?? 0,
+    todayRecoveryGrantCents: hadPendingV2Closing ? 0 : rawState.todayRecoveryGrantCents ?? 0,
+    todayCustomersServed: hadPendingV2Closing ? 0 : rawState.todayCustomersServed ?? 0,
+    todayCustomersAbandoned: hadPendingV2Closing ? 0 : rawState.todayCustomersAbandoned ?? 0,
+    todayItemsSold: hadPendingV2Closing ? 0 : rawState.todayItemsSold ?? 0,
+    todayStockoutMisses: hadPendingV2Closing ? 0 : rawState.todayStockoutMisses ?? 0,
+    history: rawHistory,
+    pendingDayReport: null,
   };
 }
 
 /**
- * Deterministic, idempotent v1 -> v2 migration with spatial de-confliction for
- * the rear-left 4x2 Storage Room (x=0..3, z=0..1) and south door clearance (1,2).
+ * Deterministic, idempotent v1/v2 -> v3 migration with spatial de-confliction and
+ * +20/+20 chunk world lifting.
  */
-export function migrateV1ToV2(v1OrV2: unknown): StoreState {
-  if (isV2Payload(v1OrV2)) {
-    return reconcileLoadedState(v1OrV2);
+export function migrateV1ToV2(v1OrV2OrV3: unknown): StoreState {
+  if (isV2OrV3Payload(v1OrV2OrV3)) {
+    return reconcileLoadedState(v1OrV2OrV3);
   }
-  if (!isLegacyV1Payload(v1OrV2)) {
+  if (!isLegacyV1Payload(v1OrV2OrV3)) {
     throw new Error('Unsupported save payload format');
   }
 
-  const v1 = v1OrV2;
+  const v1 = v1OrV2OrV3;
   const level = (v1.storeLevel === 2 || v1.storeLevel === 3 ? v1.storeLevel : 1) as 1 | 2 | 3;
   const tier = STORE_TIERS[level];
-  const topology = createStarterTopology(tier.gridWidth, tier.gridDepth);
+  const scratchTopo = createLegacyScratchTopology(tier.gridWidth, tier.gridDepth);
   const base = createInitialState();
 
   const buildInventory = createEmptyBuildInventory();
@@ -345,15 +623,14 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     }
   }
 
-  // Reserve rear-left 4x2 Storage Room (x=0..3, z=0..1) and door clearance tile (1,2)
   const isReservedForStorageOrDoor = (x: number, z: number): boolean =>
     (x <= 3 && z <= 1) || (x === 1 && z === 2);
 
-  // Place required Ambient + Chilled storage racks inside the enclosed Storage Room
   const migratedFixtures: PlacedFixture[] = [
     {
       id: 'fix-storage-ambient-migrated',
       type: 'storage',
+      floor: 0,
       gridX: 0,
       gridZ: 0,
       rotation: 0,
@@ -366,6 +643,7 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     {
       id: 'fix-storage-chilled-migrated',
       type: 'chilled_storage',
+      floor: 0,
       gridX: 2,
       gridZ: 0,
       rotation: 0,
@@ -377,7 +655,6 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     },
   ];
 
-  // Collect all legacy backroom stock mapped to canonical SKUs
   const pendingStorageStock: Record<ProductId, number> = {};
   if (v1.storageStock) {
     for (const [legacyId, qty] of Object.entries(v1.storageStock)) {
@@ -388,20 +665,23 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     }
   }
 
-  // Migrate non-storage legacy fixtures with spatial de-confliction
+  // Use a temporary chunk-less scratch topology matching 0..W-1 for legacy placement checks
+  const tempCheckTopo: StoreTopology = {
+    ...scratchTopo,
+    ownedChunks: ['0,0', '0,1', '0,2', '1,0', '1,1', '1,2', '2,0', '2,1', '2,2'],
+  };
   const needsRelocation: PlacedFixture[] = [];
   const tempStateForChecks: StoreState = {
     ...base,
     storeLevel: level,
     gridWidth: tier.gridWidth,
     gridDepth: tier.gridDepth,
-    topology,
+    topology: tempCheckTopo,
     fixtures: migratedFixtures,
   };
 
   for (const lf of v1.fixtures) {
     if (lf.type === 'storage') {
-      // First storage rack is already placed at (0,0); any extra legacy storage racks go to Build Inventory
       const extraCount = v1.fixtures.filter((x) => x.type === 'storage').indexOf(lf);
       if (extraCount > 0) {
         buildInventory.fixtures.storage += 1;
@@ -426,6 +706,7 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     const candidate: PlacedFixture = {
       id: lf.id,
       type: fType,
+      floor: 0,
       gridX: Math.floor(lf.gridX || 0),
       gridZ: Math.floor(lf.gridZ || 0),
       rotation: ((lf.rotation ?? 0) % 4) as RotationQuarter,
@@ -438,15 +719,21 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
 
     const cells = getFixtureCells(candidate.type, candidate.gridX, candidate.gridZ, candidate.rotation);
     const overlapsReserved = cells.some((c) => isReservedForStorageOrDoor(c.x, c.z));
+    const inLegacyBounds = cells.every(
+      (c) => c.x >= 0 && c.z >= 0 && c.x < tier.gridWidth && c.z < tier.gridDepth
+    );
     tempStateForChecks.fixtures = migratedFixtures;
     const validHere =
+      inLegacyBounds &&
       !overlapsReserved &&
       canPlaceFixture(
         tempStateForChecks,
         candidate.type,
         candidate.gridX,
         candidate.gridZ,
-        candidate.rotation
+        candidate.rotation,
+        undefined,
+        0
       ).valid;
 
     if (validHere) {
@@ -456,14 +743,13 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     }
   }
 
-  // Relocate overlapping legacy fixtures to nearest open Retail Floor coordinates (or Build Inventory if full)
   for (const fix of needsRelocation) {
     tempStateForChecks.fixtures = migratedFixtures;
     let bestPos: { x: number; z: number } | null = null;
     let bestDist = Infinity;
     for (let z = 0; z < tier.gridDepth; z++) {
       for (let x = 0; x < tier.gridWidth; x++) {
-        const check = canPlaceFixture(tempStateForChecks, fix.type, x, z, fix.rotation);
+        const check = canPlaceFixture(tempStateForChecks, fix.type, x, z, fix.rotation, undefined, 0);
         if (!check.valid) continue;
         const d = Math.hypot(x - fix.gridX, z - fix.gridZ);
         if (d < bestDist) {
@@ -484,7 +770,6 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     }
   }
 
-  // Deposit migrated backroom stock into compatible racks (overflow safely preserved in receivingBuffer)
   const receivingBuffer: Record<ProductId, number> = {};
   for (const [skuId, qty] of Object.entries(pendingStorageStock)) {
     const overflow = depositStockToCompatibleRacks(migratedFixtures, skuId, qty);
@@ -505,6 +790,7 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
       shirtHex: e.shirtHex ?? '#0f766e',
       x: Number.isFinite(e.x) ? Math.max(1.5, e.x!) : 1.5,
       z: Number.isFinite(e.z) ? Math.max(2.5, e.z!) : 2.5,
+      floor: 0,
       facingY: 0,
       state: 'standing',
       path: [],
@@ -531,6 +817,7 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     buildSpentCents: toCents(h.buildSpent || 0),
     refundsReceivedCents: 0,
     wagesPaidCents: toCents(h.wagesPaid || 0),
+    overtimeWagesPaidCents: 0,
     rentPaidCents: toCents(h.rentPaid || 0),
     recoveryGrantCents: 0,
     customersServed: h.customersServed || 0,
@@ -541,11 +828,13 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     endingCashCents: toCents(v1.cash || 0),
   }));
 
-  const rooms = detectRooms(topology, migratedFixtures);
-  const syncedTopo = syncTileZonesFromRooms(topology, rooms);
+  const rooms = detectRooms(scratchTopo, migratedFixtures, 0);
+  const syncedScratch = syncTileZonesFromRooms(scratchTopo, rooms, 0);
 
-  return reconcileLoadedState({
+  // Strip chunk fields on scratchTopo so reconcileLoadedState lifts (+20, +20) cleanly into v3 chunks
+  const legacyV2Intermediate: Partial<StoreState> = {
     ...base,
+    version: 2,
     storeName: v1.storeName || base.storeName,
     storeLevel: level,
     gridWidth: tier.gridWidth,
@@ -559,16 +848,20 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     totalCustomersServed: v1.totalCustomersServed ?? 0,
     totalItemsSold: v1.totalItemsSold ?? 0,
     grantsClaimed: v1.grantsClaimed ?? 0,
-    topology: syncedTopo,
+    topology: {
+      ...syncedScratch,
+      ownedChunks: [],
+    },
     player: v1.player
       ? {
           x: v1.player.x,
           z: v1.player.z,
+          floor: 0,
           facingY: v1.player.facingY ?? Math.PI,
           walkPhase: 0,
           activeTask: null,
         }
-      : base.player,
+      : { ...base.player, x: 4.8, z: 6.4 },
     fixtures: migratedFixtures,
     buildInventory,
     receivingBuffer,
@@ -576,8 +869,10 @@ export function migrateV1ToV2(v1OrV2: unknown): StoreState {
     employees: migratedEmployees,
     history: migratedHistory,
     nextEntitySeq: Math.max(50, v1.nextEntitySeq ?? 50),
-    migrationNotice: 'Store upgraded to v2 — legacy backup saved.',
-  });
+    migrationNotice: 'Store upgraded to v3 — legacy backup saved.',
+  };
+
+  return reconcileLoadedState(legacyV2Intermediate);
 }
 
 export function serializeState(state: StoreState): string {
@@ -591,7 +886,7 @@ export function serializeState(state: StoreState): string {
 export function deserializeState(raw: string): StoreState | null {
   try {
     const parsed = JSON.parse(raw);
-    if (isV2Payload(parsed)) {
+    if (isV2OrV3Payload(parsed)) {
       return reconcileLoadedState(parsed);
     }
     if (isLegacyV1Payload(parsed)) {
@@ -623,10 +918,6 @@ export function saveToLocalStorage(
   }
 }
 
-/**
- * Loads v2 save if present; otherwise safely migrates legacy v1 save while preserving
- * an untouched backup in `retail_tycoon_save_v1_backup`. Isolates corrupt v2 payloads cleanly.
- */
 export function loadOrMigrateFromLocalStorage(): LoadSaveResult {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -640,7 +931,7 @@ export function loadOrMigrateFromLocalStorage(): LoadSaveResult {
     if (rawV2) {
       try {
         const parsed = JSON.parse(rawV2);
-        if (isV2Payload(parsed)) {
+        if (isV2OrV3Payload(parsed)) {
           return {
             state: reconcileLoadedState(parsed),
             migratedFromV1: false,
@@ -648,9 +939,8 @@ export function loadOrMigrateFromLocalStorage(): LoadSaveResult {
             hasV1Backup: Boolean(rawV1Backup || rawV1),
           };
         }
-        throw new Error('Invalid v2 payload');
+        throw new Error('Invalid v2/v3 payload');
       } catch {
-        // Isolate corrupt v2 payload without crashing
         try {
           storage.setItem(SAVE_STORAGE_KEY_V2_CORRUPT_BACKUP, rawV2);
         } catch {
@@ -667,7 +957,6 @@ export function loadOrMigrateFromLocalStorage(): LoadSaveResult {
     }
 
     if (rawV1) {
-      // Preserve untouched raw v1 backup BEFORE writing migrated v2
       if (!rawV1Backup) {
         storage.setItem(SAVE_STORAGE_KEY_V1_BACKUP, rawV1);
       }
@@ -675,7 +964,6 @@ export function loadOrMigrateFromLocalStorage(): LoadSaveResult {
       const migrated = migrateV1ToV2(parsed);
       const serialized = serializeState(migrated);
       storage.setItem(SAVE_STORAGE_KEY_V2, serialized);
-      // Verify round-trip deserialization before confirming success
       const verified = deserializeState(storage.getItem(SAVE_STORAGE_KEY_V2) ?? '');
       if (!verified) {
         throw new Error('Round-trip verification failed after v1 migration');
@@ -735,9 +1023,6 @@ export function retryV1MigrationFromBackup(): LoadSaveResult {
   }
 }
 
-/**
- * Resets v2 store save cleanly while strictly preserving `retail_tycoon_save_v1_backup`.
- */
 export function clearLocalSaveV2(): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -764,6 +1049,8 @@ export function loadUserSettings(detectedDefault: UserSettings): UserSettings {
           ? parsed.graphicsQuality!
           : detectedDefault.graphicsQuality,
       graphicsOverridden: Boolean(parsed.graphicsOverridden),
+      wallsVisible: Boolean(parsed.wallsVisible ?? detectedDefault.wallsVisible),
+      dockCollapsed: Boolean(parsed.dockCollapsed ?? detectedDefault.dockCollapsed ?? false),
       audio: {
         muted: Boolean(parsed.audio?.muted ?? detectedDefault.audio.muted),
         master: Math.max(0, Math.min(100, Math.round(parsed.audio?.master ?? detectedDefault.audio.master))),

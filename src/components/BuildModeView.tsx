@@ -1,15 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Check,
   DoorOpen,
   Eye,
+  EyeOff,
   Grid,
   Hand,
   Hammer,
+  Layers,
   Minus,
   Package,
   Plus,
+  RotateCcw,
   RotateCw,
   ShoppingBag,
   Trash2,
@@ -18,6 +22,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  CHUNK_SIZE,
   DOOR_COST_CENTS,
   FIXTURE_LIST,
   FIXTURES,
@@ -34,7 +39,13 @@ import {
   type EdgeSpec,
   type FoundationEdgeChange,
 } from '../game/simulation';
-import { edgeKey, getHorizontalEdge, getVerticalEdge } from '../game/rooms';
+import {
+  edgeKey,
+  getFloorFixtures,
+  getHorizontalEdge,
+  getVerticalEdge,
+  isOwnedTile,
+} from '../game/rooms';
 import { formatMoney } from '../game/rng';
 import type {
   EdgeType,
@@ -46,6 +57,8 @@ import type {
   StoreState,
 } from '../game/types';
 import type { ViewportLayout } from '../hooks/useViewportLayout';
+import { FixtureCompatibilityBadge } from './ShelvingCompatibilityBadge';
+import { FixtureBlueprintGlyph } from './EditorialIcons';
 
 type BuildToolTab = 'shop' | 'place' | 'walls' | 'rooms';
 type WallBrush = 'wall' | 'door' | 'open';
@@ -54,6 +67,12 @@ type ShopFilter = 'all' | 'foundations' | 'retail' | 'storage';
 interface BuildModeViewProps {
   state: StoreState;
   layout: ViewportLayout;
+  ghostView: boolean;
+  ghostWallsVisible: boolean;
+  onSetGhostView: (enabled: boolean) => void;
+  onToggleGhostWalls: () => void;
+  onResetGhostCamera: () => void;
+  onSwitchFloor: (floor: number) => void;
   onCheckoutBuildCart: (cart: BuildCart) => boolean;
   onPlaceFromInventory: (
     type: FixtureType,
@@ -85,6 +104,10 @@ function fixtureShortTag(type: FixtureType): string {
       return 'LOCK';
     case 'checkout':
       return 'POS';
+    case 'self_checkout':
+      return 'SCAN';
+    case 'stairs':
+      return 'STAIR';
     case 'storage':
       return 'AMB';
     case 'chilled_storage':
@@ -98,23 +121,30 @@ function fixtureShortTag(type: FixtureType): string {
 
 function fixtureFillColor(type: FixtureType): { fill: string; stroke: string; text: string } {
   const def = FIXTURES[type];
-  if (def.isCheckout) return { fill: '#fef3c7', stroke: '#b45309', text: '#78350f' };
+  if (def.isCheckout) return { fill: '#F6EEE0', stroke: '#C4963D', text: '#7C5A1E' };
+  if (def.isStairs) return { fill: '#ECE5D7', stroke: '#8A6732', text: '#5D441F' };
   if (def.isStorage) {
-    if (type === 'chilled_storage') return { fill: '#e0f2fe', stroke: '#0284c7', text: '#0c4a6e' };
-    if (type === 'frozen_storage') return { fill: '#dbeafe', stroke: '#1d4ed8', text: '#1e3a8a' };
-    return { fill: '#f1f5f9', stroke: '#475569', text: '#1e293b' };
+    if (type === 'chilled_storage') return { fill: '#E4ECEC', stroke: '#2F6575', text: '#1C4450' };
+    if (type === 'frozen_storage') return { fill: '#E2E9F0', stroke: '#3B5C82', text: '#243C57' };
+    return { fill: '#E8E3D8', stroke: '#596066', text: '#2F3438' };
   }
-  if (type === 'plant') return { fill: '#dcfce7', stroke: '#15803d', text: '#14532d' };
+  if (type === 'plant') return { fill: '#E5EFE8', stroke: '#1E6B52', text: '#184A39' };
   if (type === 'freezer' || type === 'cooler') {
-    return { fill: '#ecfeff', stroke: '#0e7490', text: '#164e63' };
+    return { fill: '#E6EFEF', stroke: '#2C696D', text: '#1C474A' };
   }
-  if (type === 'secure_cabinet') return { fill: '#fef9c3', stroke: '#a16207', text: '#713f12' };
-  return { fill: '#ffffff', stroke: '#183a34', text: '#183a34' };
+  if (type === 'secure_cabinet') return { fill: '#F3ECE0', stroke: '#A67C2E', text: '#6D4F19' };
+  return { fill: '#FDFBF6', stroke: '#183C34', text: '#183C34' };
 }
 
 export const BuildModeView: React.FC<BuildModeViewProps> = ({
   state,
   layout,
+  ghostView,
+  ghostWallsVisible,
+  onSetGhostView,
+  onToggleGhostWalls,
+  onResetGhostCamera,
+  onSwitchFloor,
   onCheckoutBuildCart,
   onPlaceFromInventory,
   onRotateFixture,
@@ -172,27 +202,43 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
   });
   const suppressClickUntilRef = useRef<number>(0);
 
-  const boardW = state.gridWidth * TILE_PX;
-  const boardH = state.gridDepth * TILE_PX;
+  const activeFloor = state.activeFloor ?? 0;
+  const unlockedFloors = state.topology.unlockedFloors ?? 1;
+  const minX = state.topology.minTileX ?? 20;
+  const maxX = state.topology.maxTileX ?? 29;
+  const minZ = state.topology.minTileZ ?? 20;
+  const maxZ = state.topology.maxTileZ ?? 29;
+  const spanW = maxX - minX + 1;
+  const spanD = maxZ - minZ + 1;
+  const boardW = spanW * TILE_PX;
+  const boardH = spanD * TILE_PX;
   const svgW = boardW + RULER_PAD * 2;
   const svgH = boardH + RULER_PAD * 2;
 
+  useEffect(() => {
+    setStagedCell(null);
+    setHoverCell(null);
+    setSelectedFixtureId(null);
+    setEdgeDraft({});
+    setSelectedRoomId(null);
+  }, [activeFloor]);
+
   const clampPan = (nx: number, ny: number, z: number) => {
-    const maxX = Math.max(240, Math.round(svgW * z * 0.72));
-    const maxY = Math.max(220, Math.round(svgH * z * 0.72));
+    const maxPx = Math.max(240, Math.round(svgW * z * 0.72));
+    const maxPy = Math.max(220, Math.round(svgH * z * 0.72));
     return {
-      x: Math.max(-maxX, Math.min(maxX, nx)),
-      y: Math.max(-maxY, Math.min(maxY, ny)),
+      x: Math.max(-maxPx, Math.min(maxPx, nx)),
+      y: Math.max(-maxPy, Math.min(maxPy, ny)),
     };
   };
 
   // Auto-fit blueprint scale to central drafting viewport across desktop & mobile
   useEffect(() => {
-    if (toolTab === 'shop') return;
+    if (toolTab === 'shop' || ghostView) return;
     const el = canvasViewportRef.current;
     if (!el) return;
 
-    const gridSig = `${state.gridWidth}x${state.gridDepth}`;
+    const gridSig = `${spanW}x${spanD}x${minX}x${minZ}`;
     if (lastGridSigRef.current !== gridSig) {
       lastGridSigRef.current = gridSig;
       userZoomedRef.current = false;
@@ -222,7 +268,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [toolTab, svgW, svgH, state.gridWidth, state.gridDepth]);
+  }, [toolTab, ghostView, svgW, svgH, spanW, spanD, minX, minZ]);
 
   // Keyboard 'R' shortcut to rotate staged or selected utility
   useEffect(() => {
@@ -241,9 +287,22 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [toolTab, selectedPlaceType, selectedFixtureId, onRotateFixture]);
 
+  const floorFixtures = useMemo(
+    () => getFloorFixtures(state.fixtures, activeFloor),
+    [state.fixtures, activeFloor]
+  );
+
+  const lowerStairsFixtures = useMemo(
+    () =>
+      activeFloor > 0
+        ? getFloorFixtures(state.fixtures, activeFloor - 1).filter((f) => f.type === 'stairs')
+        : [],
+    [state.fixtures, activeFloor]
+  );
+
   const rooms = useMemo(
-    () => detectRooms(state.topology, state.fixtures),
-    [state.topology, state.fixtures]
+    () => detectRooms(state.topology, state.fixtures, activeFloor),
+    [state.topology, state.fixtures, activeFloor]
   );
 
   const selectedRoom = useMemo(
@@ -252,14 +311,14 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
   );
 
   const selectedInstalledFixture = useMemo(
-    () => state.fixtures.find((f) => f.id === selectedFixtureId) ?? null,
-    [state.fixtures, selectedFixtureId]
+    () => floorFixtures.find((f) => f.id === selectedFixtureId) ?? null,
+    [floorFixtures, selectedFixtureId]
   );
 
   const draftChanges = useMemo(() => Object.values(edgeDraft), [edgeDraft]);
   const foundationDelta = useMemo(
-    () => computeFoundationDelta(state, draftChanges),
-    [state, draftChanges]
+    () => computeFoundationDelta(state, draftChanges, activeFloor),
+    [state, draftChanges, activeFloor]
   );
 
   const cartTotalCents = useMemo(() => computeBuildCartTotalCents(cart), [cart]);
@@ -268,18 +327,34 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
     for (const q of Object.values(cart.fixtures)) n += q || 0;
     return n;
   }, [cart]);
-  const checkoutCount = state.fixtures.filter((f) => f.type === 'checkout').length;
+  const checkoutCount = state.fixtures.filter((f) => FIXTURES[f.type].isCheckout).length;
 
   const activePreviewCell = stagedCell ?? hoverCell;
   const previewValidation = useMemo(() => {
     if (toolTab !== 'place' || !selectedPlaceType || !activePreviewCell) return null;
-    return canPlaceFixture(state, selectedPlaceType, activePreviewCell.x, activePreviewCell.z, rotation);
-  }, [toolTab, selectedPlaceType, activePreviewCell, state, rotation]);
+    return canPlaceFixture(
+      state,
+      selectedPlaceType,
+      activePreviewCell.x,
+      activePreviewCell.z,
+      rotation,
+      undefined,
+      activeFloor
+    );
+  }, [toolTab, selectedPlaceType, activePreviewCell, state, rotation, activeFloor]);
 
   const stagedValidation = useMemo(() => {
     if (toolTab !== 'place' || !selectedPlaceType || !stagedCell) return null;
-    return canPlaceFixture(state, selectedPlaceType, stagedCell.x, stagedCell.z, rotation);
-  }, [toolTab, selectedPlaceType, stagedCell, state, rotation]);
+    return canPlaceFixture(
+      state,
+      selectedPlaceType,
+      stagedCell.x,
+      stagedCell.z,
+      rotation,
+      undefined,
+      activeFloor
+    );
+  }, [toolTab, selectedPlaceType, stagedCell, state, rotation, activeFloor]);
 
   const adjustCartFixture = (type: FixtureType, delta: number) => {
     setCart((prev) => {
@@ -314,15 +389,16 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
   const toggleDraftEdge = (edge: EdgeSpec) => {
     if (performance.now() < suppressClickUntilRef.current) return;
+    const edgeWithFloor: EdgeSpec = { ...edge, floor: activeFloor };
     const key = `${edge.orientation}:${edgeKey(edge.x, edge.z)}`;
     const baseType =
       edge.orientation === 'h'
-        ? getHorizontalEdge(state.topology, edge.x, edge.z)
-        : getVerticalEdge(state.topology, edge.x, edge.z);
+        ? getHorizontalEdge(state.topology, edge.x, edge.z, activeFloor)
+        : getVerticalEdge(state.topology, edge.x, edge.z, activeFloor);
 
     if (baseType === 'exterior_wall' || baseType === 'entrance_door') return;
 
-    const valid = validateEdgeEdit(state.topology, state.fixtures, edge, wallBrush);
+    const valid = validateEdgeEdit(state.topology, state.fixtures, edgeWithFloor, wallBrush, activeFloor);
     if (!valid.valid) return;
 
     setEdgeDraft((prev) => {
@@ -332,7 +408,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
       } else if (next[key]?.nextType === wallBrush) {
         delete next[key];
       } else {
-        next[key] = { edge, nextType: wallBrush };
+        next[key] = { edge: edgeWithFloor, nextType: wallBrush };
       }
       return next;
     });
@@ -346,6 +422,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
   const handleCellClick = (x: number, z: number) => {
     if (panMode || performance.now() < suppressClickUntilRef.current) return;
+    if (!isOwnedTile(state.topology, x, z)) return;
     if (toolTab === 'rooms') {
       const found = rooms.find((r) => r.cells.some((c) => c.x === x && c.z === z));
       if (found) setSelectedRoomId(found.id);
@@ -357,7 +434,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
         setStagedCell({ x, z });
         return;
       }
-      const hit = state.fixtures.find((f) => {
+      const hit = floorFixtures.find((f) => {
         const { w, d } = getFixtureDimensions(f.type, f.rotation);
         return x >= f.gridX && x < f.gridX + w && z >= f.gridZ && z < f.gridZ + d;
       });
@@ -371,11 +448,17 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
     z: number,
     baseType: EdgeType
   ) => {
+    const bordersOwned =
+      orientation === 'h'
+        ? isOwnedTile(state.topology, x, z - 1) || isOwnedTile(state.topology, x, z)
+        : isOwnedTile(state.topology, x - 1, z) || isOwnedTile(state.topology, x, z);
+    if (!bordersOwned) return null;
+
     const key = `${orientation}:${edgeKey(x, z)}`;
     const draft = edgeDraft[key];
     const effectiveType: EdgeType = draft ? draft.nextType : baseType;
-    const x1 = RULER_PAD + x * TILE_PX;
-    const y1 = RULER_PAD + z * TILE_PX;
+    const x1 = RULER_PAD + (x - minX) * TILE_PX;
+    const y1 = RULER_PAD + (z - minZ) * TILE_PX;
     const x2 = orientation === 'h' ? x1 + TILE_PX : x1;
     const y2 = orientation === 'v' ? y1 + TILE_PX : y1;
 
@@ -390,7 +473,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             y1={y1}
             x2={x2}
             y2={y2}
-            stroke="#1e293b"
+            stroke="#183C34"
             strokeWidth={4.5}
             strokeLinecap="square"
           />
@@ -402,14 +485,14 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               y1={y1}
               x2={x2}
               y2={y2}
-              stroke="#183a34"
+              stroke="#C4963D"
               strokeWidth={4}
               strokeDasharray="6 4"
             />
             <path
               d={`M ${x1} ${y1} A ${TILE_PX * 0.72} ${TILE_PX * 0.72} 0 0 0 ${x1 + TILE_PX * 0.72} ${y1 - TILE_PX * 0.72}`}
               fill="none"
-              stroke="#183a34"
+              stroke="#183C34"
               strokeWidth={1.4}
               strokeDasharray="3 3"
             />
@@ -421,7 +504,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             y1={y1}
             x2={x2}
             y2={y2}
-            stroke={isDrafted ? '#0284c7' : '#334155'}
+            stroke={isDrafted ? '#C4963D' : '#183C34'}
             strokeWidth={3.5}
             strokeLinecap="square"
           />
@@ -433,7 +516,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               y1={y1}
               x2={x2}
               y2={y2}
-              stroke={isDrafted ? '#0284c7' : '#b45309'}
+              stroke={isDrafted ? '#1E6B52' : '#C4963D'}
               strokeWidth={3}
               strokeDasharray="5 3"
             />
@@ -441,7 +524,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               <path
                 d={`M ${x1 + 4} ${y1} A ${TILE_PX * 0.7} ${TILE_PX * 0.7} 0 0 1 ${x1 + TILE_PX * 0.75} ${y1 + TILE_PX * 0.7}`}
                 fill="none"
-                stroke={isDrafted ? '#0284c7' : '#b45309'}
+                stroke={isDrafted ? '#1E6B52' : '#C4963D'}
                 strokeWidth={1.3}
                 strokeDasharray="3 2"
               />
@@ -449,7 +532,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               <path
                 d={`M ${x1} ${y1 + 4} A ${TILE_PX * 0.7} ${TILE_PX * 0.7} 0 0 1 ${x1 + TILE_PX * 0.7} ${y1 + TILE_PX * 0.75}`}
                 fill="none"
-                stroke={isDrafted ? '#0284c7' : '#b45309'}
+                stroke={isDrafted ? '#1E6B52' : '#C4963D'}
                 strokeWidth={1.3}
                 strokeDasharray="3 2"
               />
@@ -462,7 +545,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             y1={y1}
             x2={x2}
             y2={y2}
-            stroke="#dc2626"
+            stroke="#B42318"
             strokeWidth={2.5}
             strokeDasharray="4 4"
           />
@@ -476,7 +559,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             y2={y2}
             stroke="transparent"
             strokeWidth={18}
-            className="cursor-pointer hover:stroke-[#0284c7]/35"
+            className="cursor-pointer hover:stroke-[#C4963D]/35"
             onClick={(e) => {
               e.stopPropagation();
               toggleDraftEdge({ orientation, x, z });
@@ -494,8 +577,8 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
     rotation: RotationQuarter;
   }) => {
     const { w, d } = getFixtureDimensions(f.type, f.rotation);
-    const cx = RULER_PAD + (f.gridX + w / 2) * TILE_PX;
-    const cy = RULER_PAD + (f.gridZ + d / 2) * TILE_PX;
+    const cx = RULER_PAD + (f.gridX - minX + w / 2) * TILE_PX;
+    const cy = RULER_PAD + (f.gridZ - minZ + d / 2) * TILE_PX;
     // Matches getFixtureFrontTiles:
     // rot 0 => South (+Z), rot 1 => West (-X), rot 2 => North (-Z), rot 3 => East (+X)
     const angle =
@@ -551,8 +634,8 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
   const renderBlueprintToolContent = () => (
     <div className="flex-1 overflow-y-auto drawer-scroll p-3 space-y-3">
       {checkoutCount === 0 && (
-        <div className="p-2.5 rounded-xl bg-[#fef3c7] border border-[#f59e0b]/50 text-xs text-[#92400e] flex gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+        <div className="p-2.5 rounded-lg bg-[#F6EEE0] border-l-2 border-[#C4963D] text-xs text-[#7C5A1E] flex gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B45309]" />
           <span>No Checkout Lane placed — shoppers need one to pay.</span>
         </div>
       )}
@@ -561,7 +644,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
       {toolTab === 'place' && (
         <>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[#334155] truncate">
+            <span className="text-xs font-semibold text-[#596066] truncate">
               {selectedPlaceType
                 ? `Placing: ${FIXTURES[selectedPlaceType].shortName}`
                 : 'Pick item below or tap floorplan'}
@@ -570,7 +653,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setRotation(((rotation + 1) % 4) as RotationQuarter)}
-                className="ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg bg-[#e2e8f0] hover:bg-[#cbd5e1] text-[#1e293b] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                className="ui-btn focus-ring-light min-h-[34px] px-2.5 rounded-lg bg-[#ECE5D7] hover:bg-[#E2D9C7] text-[#1A1F24] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <RotateCw className="w-3.5 h-3.5" />
                 Rotate ({rotation * 90}°)
@@ -582,16 +665,16 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
           {selectedPlaceType && stagedCell && (
             <div
               data-testid="staged-placement-card"
-              className={`ui-anim-scale p-3 rounded-xl bg-white border-2 space-y-2 ${
-                stagedValidation?.valid ? 'border-[#15803d]' : 'border-[#b91c1c]'
+              className={`ui-anim-scale p-3 rounded-lg bg-[#FDFBF6] border-2 space-y-2 ${
+                stagedValidation?.valid ? 'border-[#1E6B52]' : 'border-[#B42318]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#1e293b] truncate">
+                  <div className="text-xs font-bold text-[#1A1F24] truncate">
                     {FIXTURES[selectedPlaceType].name}
                   </div>
-                  <div className="text-[11px] font-mono-num text-[#64748b]">
+                  <div className="text-[11px] font-mono-num text-[#596066]">
                     Tile ({stagedCell.x}, {stagedCell.z}) · {rotation * 90}°
                   </div>
                 </div>
@@ -599,7 +682,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   type="button"
                   aria-label="Cancel staged placement"
                   onClick={() => setStagedCell(null)}
-                  className="ui-btn focus-ring-light p-1 rounded-md text-[#64748b] hover:bg-[#f1f5f9] cursor-pointer"
+                  className="ui-btn focus-ring-light p-1 rounded-md text-[#596066] hover:bg-[#ECE5D7] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -607,7 +690,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               {stagedValidation && (
                 <div
                   className={`text-[11px] font-semibold inline-flex items-center gap-1.5 ${
-                    stagedValidation.valid ? 'text-[#15803d]' : 'text-[#b91c1c]'
+                    stagedValidation.valid ? 'text-[#1E6B52]' : 'text-[#B42318]'
                   }`}
                 >
                   {stagedValidation.valid ? (
@@ -627,7 +710,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setRotation(((rotation + 1) % 4) as RotationQuarter)}
-                  className="ui-btn focus-ring-light min-h-[40px] rounded-lg bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#1e293b] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="ui-btn focus-ring-light min-h-[38px] rounded-lg bg-[#ECE5D7] hover:bg-[#E2D9C7] text-[#1A1F24] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                   Rotate
@@ -636,7 +719,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   type="button"
                   disabled={!stagedValidation?.valid}
                   onClick={handleConfirmStagedPlacement}
-                  className="ui-btn focus-ring-light min-h-[40px] rounded-lg bg-[#183a34] hover:bg-[#132f2a] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="ui-btn focus-ring-light min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
                   Place Here
@@ -647,13 +730,13 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
           {/* Selected Installed Fixture Inspector (Rotate / Move / Sell) */}
           {selectedInstalledFixture && !selectedPlaceType && (
-            <div className="ui-anim-scale p-3 rounded-xl bg-white border-2 border-[#183a34] space-y-2">
+            <div className="ui-anim-scale p-3 rounded-lg bg-[#FDFBF6] border-2 border-[#C4963D] space-y-2">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-xs font-bold text-[#1e293b]">
+                  <div className="text-xs font-bold text-[#1A1F24]">
                     {FIXTURES[selectedInstalledFixture.type].name}
                   </div>
-                  <div className="text-[11px] text-[#64748b] font-mono-num">
+                  <div className="text-[11px] text-[#596066] font-mono-num">
                     Tile ({selectedInstalledFixture.gridX}, {selectedInstalledFixture.gridZ}) ·{' '}
                     {selectedInstalledFixture.rotation * 90}°
                   </div>
@@ -661,7 +744,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedFixtureId(null)}
-                  className="p-1 text-[#64748b] cursor-pointer"
+                  className="p-1 text-[#596066] hover:bg-[#ECE5D7] rounded-md cursor-pointer"
                   aria-label="Deselect fixture"
                 >
                   <X className="w-4 h-4" />
@@ -672,7 +755,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   type="button"
                   data-testid="rotate-installed-btn"
                   onClick={() => onRotateFixture(selectedInstalledFixture.id)}
-                  className="ui-btn min-h-[40px] rounded-lg bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#1e293b] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="ui-btn min-h-[38px] rounded-lg bg-[#ECE5D7] hover:bg-[#E2D9C7] text-[#1A1F24] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                   Rotate
@@ -683,7 +766,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     onMoveFixtureToInventory(selectedInstalledFixture.id);
                     setSelectedFixtureId(null);
                   }}
-                  className="ui-btn focus-ring-light min-h-[40px] rounded-lg bg-[#183a34] hover:bg-[#132f2a] text-white text-xs font-semibold cursor-pointer"
+                  className="ui-btn focus-ring-light min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold cursor-pointer"
                 >
                   Move ($0)
                 </button>
@@ -693,7 +776,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     onSellFixture(selectedInstalledFixture.id);
                     setSelectedFixtureId(null);
                   }}
-                  className="ui-btn min-h-[40px] rounded-lg border border-[#fecaca] bg-[#fef2f2] hover:bg-[#fee2e2] text-[#b91c1c] text-xs font-semibold cursor-pointer"
+                  className="ui-btn min-h-[38px] rounded-lg border border-[#E7B6B2] bg-[#FDF2F2] hover:bg-[#FAE4E2] text-[#B42318] text-xs font-semibold cursor-pointer"
                 >
                   Sell +{formatMoney(FIXTURES[selectedInstalledFixture.type].sellRefundCents)}
                 </button>
@@ -702,16 +785,16 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
           )}
 
           <div className="space-y-1.5">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#596066]">
               Build Inventory (Placement $0)
             </h3>
             {ownedFixtureEntries.filter((e) => e.qty > 0).length === 0 ? (
-              <div className="p-3 rounded-xl bg-white border border-[#cbd5e1] text-xs text-[#64748b] space-y-2">
+              <div className="p-3 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] text-xs text-[#596066] space-y-2">
                 <p>No fixtures in Build Inventory yet. Purchase utilities in Shop or move an installed fixture here.</p>
                 <button
                   type="button"
                   onClick={() => setToolTab('shop')}
-                  className="min-h-[38px] px-3 rounded-lg bg-[#183a34] text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[36px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold cursor-pointer"
                 >
                   Open Build Shop
                 </button>
@@ -730,16 +813,21 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                         setStagedCell(null);
                         setSelectedFixtureId(null);
                       }}
-                      className={`ui-btn w-full min-h-[46px] p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer ${
+                      className={`ui-btn w-full min-h-[46px] p-2.5 rounded-lg border text-left flex items-center justify-between gap-2 cursor-pointer ${
                         active
-                          ? 'focus-ring-light bg-[#183a34] text-white border-[#183a34] shadow-xs'
-                          : 'bg-white text-[#1e293b] border-[#cbd5e1] hover:bg-[#f8fafc]'
+                          ? 'focus-ring-light bg-[#183C34] text-[#FDFBF6] border-[#183C34]'
+                          : 'bg-[#FDFBF6] text-[#1A1F24] border-[#D8D0C2] hover:bg-[#ECE5D7]/60'
                       }`}
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-bold truncate">{def.name}</div>
-                        <div className={`text-[11px] ${active ? 'text-[#d1fae5]' : 'text-[#64748b]'}`}>
-                          {def.width}×{def.depth} · {def.requiredZone === 'storage' ? 'Storage Room' : 'Retail Floor'}
+                        <div className={`text-[11px] ${active ? 'text-[#D6E3DE]' : 'text-[#596066]'}`}>
+                          {def.width}×{def.depth} ·{' '}
+                          {def.requiredZone === 'storage'
+                            ? 'Storage Room'
+                            : def.requiredZone === 'any'
+                            ? 'Any Zone'
+                            : 'Retail Floor'}
                         </div>
                       </div>
                       <span className="font-mono-num text-xs font-bold shrink-0">×{qty}</span>
@@ -754,17 +842,19 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
       {/* WALLS / DOORS TAB */}
       {toolTab === 'walls' && (
         <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-2 font-mono-num text-xs">
-            <div className="p-2 rounded-xl bg-white border border-[#cbd5e1]">
-              <div className="text-[10px] font-sans text-[#64748b]">Walls Owned</div>
-              <div className="font-bold text-[#1e293b]">
+          <div className="grid grid-cols-2 border-y border-[#E4DDD0] py-2 font-mono-num text-xs divide-x divide-[#E4DDD0]">
+            <div className="px-2">
+              <div className="text-[10px] font-sans uppercase tracking-wider text-[#596066]">
+                Walls Owned
+              </div>
+              <div className="font-bold text-[#1A1F24] mt-0.5">
                 {state.buildInventory.walls}
                 {foundationDelta.wallsDelta !== 0 && (
                   <span
                     className={
                       foundationDelta.wallsDelta > state.buildInventory.walls
-                        ? 'text-[#b91c1c]'
-                        : 'text-[#0284c7]'
+                        ? 'text-[#B42318]'
+                        : 'text-[#C4963D]'
                     }
                   >
                     {' '}
@@ -776,16 +866,18 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 )}
               </div>
             </div>
-            <div className="p-2 rounded-xl bg-white border border-[#cbd5e1]">
-              <div className="text-[10px] font-sans text-[#64748b]">Doors Owned</div>
-              <div className="font-bold text-[#1e293b]">
+            <div className="px-2">
+              <div className="text-[10px] font-sans uppercase tracking-wider text-[#596066]">
+                Doors Owned
+              </div>
+              <div className="font-bold text-[#1A1F24] mt-0.5">
                 {state.buildInventory.doors}
                 {foundationDelta.doorsDelta !== 0 && (
                   <span
                     className={
                       foundationDelta.doorsDelta > state.buildInventory.doors
-                        ? 'text-[#b91c1c]'
-                        : 'text-[#0284c7]'
+                        ? 'text-[#B42318]'
+                        : 'text-[#C4963D]'
                     }
                   >
                     {' '}
@@ -811,10 +903,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 key={b.id}
                 type="button"
                 onClick={() => setWallBrush(b.id)}
-                className={`ui-btn focus-ring-light min-h-[44px] rounded-xl text-xs font-semibold inline-flex flex-col items-center justify-center gap-0.5 border cursor-pointer ${
+                className={`ui-btn focus-ring-light min-h-[44px] rounded-lg text-xs font-semibold inline-flex flex-col items-center justify-center gap-0.5 border cursor-pointer ${
                   wallBrush === b.id
-                    ? 'bg-[#183a34] text-white border-[#183a34]'
-                    : 'bg-white text-[#334155] border-[#cbd5e1] hover:bg-[#f8fafc]'
+                    ? 'bg-[#183C34] text-[#FDFBF6] border-[#183C34]'
+                    : 'bg-[#FDFBF6] text-[#1A1F24] border-[#D8D0C2] hover:bg-[#ECE5D7]/60'
                 }`}
               >
                 {b.icon}
@@ -823,7 +915,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             ))}
           </div>
 
-          <p className="text-xs text-[#475569]">
+          <p className="text-xs text-[#596066]">
             Tap interior grid edges on the floorplan to stage wall or doorway edits, then apply below.
           </p>
 
@@ -832,7 +924,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               <button
                 type="button"
                 onClick={handleConfirmDraft}
-                className="ui-btn focus-ring-light min-h-[44px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="ui-btn focus-ring-light min-h-[42px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 Apply ({draftChanges.length})
@@ -840,7 +932,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setEdgeDraft({})}
-                className="ui-btn focus-ring-light min-h-[44px] rounded-xl bg-white border border-[#cbd5e1] hover:bg-[#f1f5f9] text-[#334155] text-xs font-semibold cursor-pointer"
+                className="ui-btn focus-ring-light min-h-[42px] rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#1A1F24] text-xs font-semibold cursor-pointer"
               >
                 Cancel Draft
               </button>
@@ -851,8 +943,8 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
       {/* ROOMS TAB */}
       {toolTab === 'rooms' && (
-        <div className="space-y-2.5">
-          <p className="text-xs text-[#475569]">
+        <div className="space-y-2">
+          <p className="text-xs text-[#596066]">
             Tap an enclosed room on the floorplan or pick one below to assign its zone.
           </p>
           {rooms.map((room, idx) => {
@@ -860,8 +952,8 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             return (
               <div
                 key={room.id}
-                className={`p-3 rounded-xl border space-y-2 ${
-                  selected ? 'bg-white border-[#183a34] shadow-xs' : 'bg-white/80 border-[#cbd5e1]'
+                className={`p-3 rounded-lg border space-y-2 ${
+                  selected ? 'bg-[#FDFBF6] border-[#C4963D]' : 'bg-[#F6F2EA] border-[#E4DDD0]'
                 }`}
               >
                 <div className="flex items-center justify-between">
@@ -870,10 +962,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     onClick={() => setSelectedRoomId(room.id)}
                     className="text-left cursor-pointer"
                   >
-                    <div className="text-xs font-bold text-[#1e293b]">
+                    <div className="text-xs font-bold text-[#1A1F24]">
                       Room {idx + 1} · {room.zone === 'retail' ? 'Retail Floor' : 'Storage Room'}
                     </div>
-                    <div className="text-[11px] text-[#64748b] font-mono-num">
+                    <div className="text-[11px] text-[#596066] font-mono-num">
                       {room.tileCount} tiles · {room.fixtureIds.length} fixtures
                       {room.isEntranceRoom ? ' · Entrance' : ''}
                     </div>
@@ -885,10 +977,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     type="button"
                     disabled={room.zone === 'retail'}
                     onClick={() => onSetRoomZone(room, 'retail')}
-                    className={`min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer ${
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer ${
                       room.zone === 'retail'
-                        ? 'bg-[#183a34] text-white'
-                        : 'bg-[#f1f5f9] text-[#334155] hover:bg-[#e2e8f0]'
+                        ? 'bg-[#183C34] text-[#FDFBF6]'
+                        : 'bg-[#ECE5D7] text-[#1A1F24] hover:bg-[#E2D9C7]'
                     }`}
                   >
                     Retail Floor
@@ -897,10 +989,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     type="button"
                     disabled={room.zone === 'storage' || room.isEntranceRoom}
                     onClick={() => onSetRoomZone(room, 'storage')}
-                    className={`min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 ${
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-45 ${
                       room.zone === 'storage'
-                        ? 'bg-[#b45309] text-white'
-                        : 'bg-[#f1f5f9] text-[#334155] hover:bg-[#e2e8f0]'
+                        ? 'bg-[#B45309] text-[#FDFBF6]'
+                        : 'bg-[#ECE5D7] text-[#1A1F24] hover:bg-[#E2D9C7]'
                     }`}
                   >
                     Storage Room
@@ -924,11 +1016,11 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
       <section
         data-testid="build-mode-view"
         aria-label="Build Supply Store"
-        className={`fixed left-0 right-0 ${topOffset} ${bottomOffset} z-20 bg-[#fbf8f1] text-[#1c2430] flex flex-col overflow-hidden`}
+        className={`fixed left-0 right-0 ${topOffset} ${bottomOffset} z-20 bg-[#F6F2EA] text-[#1A1F24] flex flex-col overflow-hidden`}
       >
         {/* Top Build Navigation Strip */}
-        <header className="shrink-0 border-b border-[#e5ddd0] bg-[#f4eee2] px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto">
+        <header className="shrink-0 border-b border-[#E4DDD0] bg-[#EFECE4] px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto">
             {tabButtons.map((t) => {
               const active = toolTab === t.id;
               return (
@@ -937,10 +1029,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   type="button"
                   data-testid={`build-tab-${t.id}`}
                   onClick={() => setToolTab(t.id)}
-                  className={`ui-btn focus-ring-light min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  className={`ui-btn focus-ring-light min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                     active
-                      ? 'bg-[#183a34] text-[#fbf8f1]'
-                      : 'bg-white text-[#334155] border border-[#e5ddd0] hover:bg-[#ede6d8]'
+                      ? 'bg-[#183C34] text-[#FDFBF6]'
+                      : 'bg-[#FDFBF6] text-[#1A1F24] border border-[#D8D0C2] hover:bg-[#ECE5D7]'
                   }`}
                 >
                   {t.icon}
@@ -950,7 +1042,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto">
+          <div className="flex items-center gap-1.5 overflow-x-auto">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -963,10 +1055,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 key={f.id}
                 type="button"
                 onClick={() => setShopFilter(f.id)}
-                className={`ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`ui-btn focus-ring-light min-h-[34px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                   shopFilter === f.id
-                    ? 'bg-[#183a34] text-white'
-                    : 'bg-white border border-[#e5ddd0] text-[#334155] hover:bg-[#ede6d8]'
+                    ? 'bg-[#183C34] text-[#FDFBF6]'
+                    : 'bg-[#FDFBF6] border border-[#D8D0C2] text-[#596066] hover:bg-[#ECE5D7]'
                 }`}
               >
                 {f.label}
@@ -977,24 +1069,24 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
         {/* Scrollable Store-Page Fixture Catalogue */}
         <main className="ui-anim-fade-up flex-1 min-h-0 overflow-y-auto drawer-scroll p-3 sm:p-5">
-          <div className="max-w-6xl mx-auto space-y-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="max-w-6xl mx-auto space-y-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 pb-3 border-b border-[#E4DDD0]">
               <div>
-                <h1 className="font-display text-2xl font-bold text-[#1c2430]">
+                <h1 className="font-display text-2xl font-bold text-[#1A1F24] tracking-tight">
                   Build & Fixture Supply
                 </h1>
-                <p className="text-xs text-[#556373]">
+                <p className="text-xs text-[#596066] mt-0.5">
                   Purchase fixtures and wall materials into Build Inventory, then switch to Place to preview, rotate, and install ($0 placement).
                 </p>
               </div>
-              <div className="font-mono-num text-xs text-[#556373]">
-                Cash <strong className="text-[#134b3e]">{formatMoney(state.cashCents)}</strong>
+              <div className="font-mono-num text-xs text-[#596066]">
+                Cash <strong className="text-[#1E6B52]">{formatMoney(state.cashCents)}</strong>
               </div>
             </div>
 
             {showRetail && (
               <section className="space-y-2.5">
-                <h2 className="font-display text-base font-bold text-[#1c2430]">
+                <h2 className="font-display text-base font-bold text-[#1A1F24]">
                   Retail Floor Fixtures & Displays
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
@@ -1005,44 +1097,43 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     return (
                       <div
                         key={def.type}
-                        className={`ui-card-interactive p-3 rounded-xl bg-white border flex flex-col justify-between gap-2.5 ${
+                        className={`ui-card-interactive p-3 rounded-lg bg-[#FDFBF6] border flex flex-col justify-between gap-2.5 ${
                           inCart > 0
-                            ? 'border-[#183a34] ring-1 ring-[#183a34]/20'
-                            : 'border-[#e5ddd0]'
+                            ? 'border-[#C4963D] ring-1 ring-[#C4963D]/30'
+                            : 'border-[#E4DDD0]'
                         }`}
                       >
                         <div
-                          className="relative h-20 rounded-xl border border-[#e5ddd0] flex items-center justify-center"
-                          style={{ backgroundColor: colors.fill }}
+                          className="relative h-20 rounded-lg border border-[#E4DDD0] flex items-center justify-center"
+                          style={{ backgroundColor: '#EFECE4' }}
                         >
-                          <div
-                            className="rounded-md border-2 flex items-center justify-center font-mono-num text-[10px] font-bold"
-                            style={{
-                              width: def.width === 2 ? 64 : 34,
-                              height: 34,
-                              borderColor: colors.stroke,
-                              color: colors.text,
-                              backgroundColor: '#ffffffc8',
-                            }}
-                          >
-                            {fixtureShortTag(def.type)}
+                          <div style={{ color: colors.stroke }}>
+                            <FixtureBlueprintGlyph type={def.type} className="w-11 h-11" />
                           </div>
+                          {(def.isDisplay || def.isStorage) && (
+                            <div className="absolute top-1.5 left-2">
+                              <FixtureCompatibilityBadge fixtureType={def.type} />
+                            </div>
+                          )}
                           {owned > 0 && (
-                            <span className="absolute top-1.5 right-2 font-mono-num text-[11px] font-bold text-[#183a34]">
+                            <span className="absolute top-1.5 right-2 font-mono-num text-[10.5px] font-bold text-[#183C34]">
                               {owned} owned
                             </span>
                           )}
+                          <span className="absolute bottom-1 right-2 font-mono-num text-[9.5px] font-semibold tracking-wider text-[#596066]">
+                            {fixtureShortTag(def.type)}
+                          </span>
                         </div>
 
                         <div>
-                          <div className="font-bold text-sm text-[#1c2430] truncate">
+                          <div className="font-bold text-sm text-[#1A1F24] truncate">
                             {def.name}
                           </div>
                           <div className="flex items-baseline justify-between gap-1 mt-1 font-mono-num">
-                            <span className="text-base font-bold text-[#183a34]">
+                            <span className="text-base font-bold text-[#183C34]">
                               {formatMoney(def.costCents)}
                             </span>
-                            <span className="text-[11px] text-[#556373]">
+                            <span className="text-[11px] text-[#596066]">
                               {def.width}×{def.depth}
                               {def.capacity > 0 ? ` · ${def.capacity}u` : ''}
                             </span>
@@ -1053,7 +1144,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                           <button
                             type="button"
                             onClick={() => adjustCartFixture(def.type, 1)}
-                            className="w-full min-h-[40px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="w-full min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             Add
@@ -1064,18 +1155,18 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                               type="button"
                               aria-label={`Remove ${def.name} from cart`}
                               onClick={() => adjustCartFixture(def.type, -1)}
-                              className="min-w-[40px] min-h-[40px] rounded-xl border border-[#d6ccbc] bg-[#fbf8f1] hover:bg-[#ede6d8] inline-flex items-center justify-center cursor-pointer"
+                              className="min-w-[38px] min-h-[38px] rounded-lg border border-[#D8D0C2] bg-[#F6F2EA] hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
                             >
                               <Minus className="w-4 h-4" />
                             </button>
-                            <div className="flex-1 text-center font-mono-num text-xs font-bold text-[#183a34]">
+                            <div className="flex-1 text-center font-mono-num text-xs font-bold text-[#183C34]">
                               {inCart}
                             </div>
                             <button
                               type="button"
                               aria-label={`Add ${def.name} to cart`}
                               onClick={() => adjustCartFixture(def.type, 1)}
-                              className="min-w-[40px] min-h-[40px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] inline-flex items-center justify-center cursor-pointer"
+                              className="min-w-[38px] min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] inline-flex items-center justify-center cursor-pointer"
                             >
                               <Plus className="w-4 h-4" />
                             </button>
@@ -1090,7 +1181,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
             {showStorage && (
               <section className="space-y-2.5">
-                <h2 className="font-display text-base font-bold text-[#1c2430]">
+                <h2 className="font-display text-base font-bold text-[#1A1F24]">
                   Backroom Storage Racks
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
@@ -1101,44 +1192,41 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     return (
                       <div
                         key={def.type}
-                        className={`ui-card-interactive p-3 rounded-xl bg-white border flex flex-col justify-between gap-2.5 ${
+                        className={`ui-card-interactive p-3 rounded-lg bg-[#FDFBF6] border flex flex-col justify-between gap-2.5 ${
                           inCart > 0
-                            ? 'border-[#183a34] ring-1 ring-[#183a34]/20'
-                            : 'border-[#e5ddd0]'
+                            ? 'border-[#C4963D] ring-1 ring-[#C4963D]/30'
+                            : 'border-[#E4DDD0]'
                         }`}
                       >
                         <div
-                          className="relative h-20 rounded-xl border border-[#e5ddd0] flex items-center justify-center"
-                          style={{ backgroundColor: colors.fill }}
+                          className="relative h-20 rounded-lg border border-[#E4DDD0] flex items-center justify-center"
+                          style={{ backgroundColor: '#E3DDD0' }}
                         >
-                          <div
-                            className="rounded-md border-2 flex items-center justify-center font-mono-num text-[10px] font-bold"
-                            style={{
-                              width: 64,
-                              height: 34,
-                              borderColor: colors.stroke,
-                              color: colors.text,
-                              backgroundColor: '#ffffffc8',
-                            }}
-                          >
-                            {fixtureShortTag(def.type)}
+                          <div style={{ color: colors.stroke }}>
+                            <FixtureBlueprintGlyph type={def.type} className="w-11 h-11" />
+                          </div>
+                          <div className="absolute top-1.5 left-2">
+                            <FixtureCompatibilityBadge fixtureType={def.type} />
                           </div>
                           {owned > 0 && (
-                            <span className="absolute top-1.5 right-2 font-mono-num text-[11px] font-bold text-[#183a34]">
+                            <span className="absolute top-1.5 right-2 font-mono-num text-[10.5px] font-bold text-[#183C34]">
                               {owned} owned
                             </span>
                           )}
+                          <span className="absolute bottom-1 right-2 font-mono-num text-[9.5px] font-semibold tracking-wider text-[#596066]">
+                            {fixtureShortTag(def.type)}
+                          </span>
                         </div>
 
                         <div>
-                          <div className="font-bold text-sm text-[#1c2430] truncate">
+                          <div className="font-bold text-sm text-[#1A1F24] truncate">
                             {def.name}
                           </div>
                           <div className="flex items-baseline justify-between gap-1 mt-1 font-mono-num">
-                            <span className="text-base font-bold text-[#183a34]">
+                            <span className="text-base font-bold text-[#183C34]">
                               {formatMoney(def.costCents)}
                             </span>
-                            <span className="text-[11px] text-[#556373]">
+                            <span className="text-[11px] text-[#596066]">
                               {def.width}×{def.depth} · {def.capacity}u
                             </span>
                           </div>
@@ -1148,7 +1236,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                           <button
                             type="button"
                             onClick={() => adjustCartFixture(def.type, 1)}
-                            className="w-full min-h-[40px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="w-full min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             Add
@@ -1159,18 +1247,18 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                               type="button"
                               aria-label={`Remove ${def.name} from cart`}
                               onClick={() => adjustCartFixture(def.type, -1)}
-                              className="min-w-[40px] min-h-[40px] rounded-xl border border-[#d6ccbc] bg-[#fbf8f1] hover:bg-[#ede6d8] inline-flex items-center justify-center cursor-pointer"
+                              className="min-w-[38px] min-h-[38px] rounded-lg border border-[#D8D0C2] bg-[#F6F2EA] hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
                             >
                               <Minus className="w-4 h-4" />
                             </button>
-                            <div className="flex-1 text-center font-mono-num text-xs font-bold text-[#183a34]">
+                            <div className="flex-1 text-center font-mono-num text-xs font-bold text-[#183C34]">
                               {inCart}
                             </div>
                             <button
                               type="button"
                               aria-label={`Add ${def.name} to cart`}
                               onClick={() => adjustCartFixture(def.type, 1)}
-                              className="min-w-[40px] min-h-[40px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] inline-flex items-center justify-center cursor-pointer"
+                              className="min-w-[38px] min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] inline-flex items-center justify-center cursor-pointer"
                             >
                               <Plus className="w-4 h-4" />
                             </button>
@@ -1185,7 +1273,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
 
             {showFoundations && (
               <section className="space-y-2.5">
-                <h2 className="font-display text-base font-bold text-[#1c2430]">
+                <h2 className="font-display text-base font-bold text-[#1A1F24]">
                   Foundations & Partitions
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1194,34 +1282,34 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     return (
                       <div
                         key={item.key}
-                        className={`ui-card-interactive p-3 rounded-xl bg-white border flex flex-col justify-between gap-2.5 ${
+                        className={`ui-card-interactive p-3 rounded-lg bg-[#FDFBF6] border flex flex-col justify-between gap-2.5 ${
                           inCart > 0
-                            ? 'border-[#183a34] ring-1 ring-[#183a34]/20'
-                            : 'border-[#e5ddd0]'
+                            ? 'border-[#C4963D] ring-1 ring-[#C4963D]/30'
+                            : 'border-[#E4DDD0]'
                         }`}
                       >
-                        <div className="relative h-20 rounded-xl border border-[#e5ddd0] bg-[#f4eee2] flex items-center justify-center">
+                        <div className="relative h-20 rounded-lg border border-[#E4DDD0] bg-[#EFECE4] flex items-center justify-center">
                           {item.key === 'walls' ? (
-                            <Hammer className="w-7 h-7 text-[#334155]" />
+                            <Hammer className="w-7 h-7 text-[#183C34]" strokeWidth={1.5} />
                           ) : (
-                            <DoorOpen className="w-7 h-7 text-[#b45309]" />
+                            <DoorOpen className="w-7 h-7 text-[#C4963D]" strokeWidth={1.5} />
                           )}
                           {item.owned > 0 && (
-                            <span className="absolute top-1.5 right-2 font-mono-num text-[11px] font-bold text-[#183a34]">
+                            <span className="absolute top-1.5 right-2 font-mono-num text-[10.5px] font-bold text-[#183C34]">
                               {item.owned} owned
                             </span>
                           )}
                         </div>
 
                         <div>
-                          <div className="font-bold text-sm text-[#1c2430]">
+                          <div className="font-bold text-sm text-[#1A1F24]">
                             {item.name}
                           </div>
                           <div className="flex items-baseline justify-between gap-1 mt-1 font-mono-num">
-                            <span className="text-base font-bold text-[#183a34]">
+                            <span className="text-base font-bold text-[#183C34]">
                               {formatMoney(item.cost)}
                             </span>
-                            <span className="text-[11px] text-[#556373]">{item.dims}</span>
+                            <span className="text-[11px] text-[#596066]">{item.dims}</span>
                           </div>
                         </div>
 
@@ -1229,7 +1317,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                           <button
                             type="button"
                             onClick={() => adjustCartFoundation(item.key, 1)}
-                            className="w-full min-h-[40px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="w-full min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                             Add
@@ -1240,18 +1328,18 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                               type="button"
                               aria-label={`Remove ${item.name} from cart`}
                               onClick={() => adjustCartFoundation(item.key, -1)}
-                              className="min-w-[40px] min-h-[40px] rounded-xl border border-[#d6ccbc] bg-[#fbf8f1] hover:bg-[#ede6d8] inline-flex items-center justify-center cursor-pointer"
+                              className="min-w-[38px] min-h-[38px] rounded-lg border border-[#D8D0C2] bg-[#F6F2EA] hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
                             >
                               <Minus className="w-4 h-4" />
                             </button>
-                            <div className="flex-1 text-center font-mono-num text-xs font-bold text-[#183a34]">
+                            <div className="flex-1 text-center font-mono-num text-xs font-bold text-[#183C34]">
                               {inCart}
                             </div>
                             <button
                               type="button"
                               aria-label={`Add ${item.name} to cart`}
                               onClick={() => adjustCartFoundation(item.key, 1)}
-                              className="min-w-[40px] min-h-[40px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] inline-flex items-center justify-center cursor-pointer"
+                              className="min-w-[38px] min-h-[38px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] inline-flex items-center justify-center cursor-pointer"
                             >
                               <Plus className="w-4 h-4" />
                             </button>
@@ -1267,13 +1355,13 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
         </main>
 
         {/* Full-Width Docked Checkout Bar */}
-        <footer className="shrink-0 border-t border-[#d6ccbc] bg-[#f4eee2] px-3 sm:px-5 py-2.5">
+        <footer className="shrink-0 border-t border-[#D8D0C2] bg-[#EFECE4] px-3 sm:px-5 py-2.5">
           <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
-            <div className="font-mono-num text-xs text-[#1c2430]">
+            <div className="font-mono-num text-xs text-[#1A1F24]">
               <span className="font-bold">{cartItemCount} items</span> · Subtotal{' '}
-              <strong className="text-sm text-[#183a34]">{formatMoney(cartTotalCents)}</strong>
+              <strong className="text-sm text-[#183C34]">{formatMoney(cartTotalCents)}</strong>
               {cartTotalCents > state.cashCents && (
-                <span className="ml-2 font-sans font-semibold text-[#b91c1c]">
+                <span className="ml-2 font-sans font-semibold text-[#B42318]">
                   Insufficient cash
                 </span>
               )}
@@ -1284,7 +1372,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setCart({ fixtures: {}, walls: 0, doors: 0 })}
-                  className="ui-btn focus-ring-light min-h-[42px] px-3 rounded-xl bg-white border border-[#d6ccbc] hover:bg-[#ede6d8] text-xs font-semibold text-[#334155] cursor-pointer"
+                  className="ui-btn focus-ring-light min-h-[40px] px-3 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-xs font-semibold text-[#596066] cursor-pointer"
                 >
                   Clear
                 </button>
@@ -1292,7 +1380,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setToolTab('place')}
-                className="ui-btn focus-ring-light min-h-[42px] px-3.5 rounded-xl bg-white border border-[#d6ccbc] hover:bg-[#ede6d8] text-xs font-semibold text-[#1c2430] cursor-pointer"
+                className="ui-btn focus-ring-light min-h-[40px] px-3.5 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-xs font-semibold text-[#1A1F24] cursor-pointer"
               >
                 Place Inventory
               </button>
@@ -1301,7 +1389,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 data-testid="build-shop-purchase"
                 disabled={cartTotalCents <= 0 || cartTotalCents > state.cashCents}
                 onClick={handleCheckoutCart}
-                className="ui-btn focus-ring-light min-h-[42px] px-4 rounded-xl bg-[#183a34] hover:bg-[#132f2a] disabled:opacity-45 text-[#fbf8f1] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="ui-btn focus-ring-light min-h-[40px] px-4 rounded-lg bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#FDFBF6] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <ShoppingBag className="w-4 h-4" />
                 Purchase
@@ -1313,19 +1401,98 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
     );
   }
 
+  /* ==================== READ-ONLY 3D GHOST INSPECTION OVERLAY ==================== */
+  if (ghostView) {
+    return (
+      <section
+        data-testid="build-ghost-view"
+        aria-label="Build Mode 3D Ghost Inspection"
+        className={`fixed left-0 right-0 ${topOffset} ${bottomOffset} z-20 pointer-events-none flex flex-col justify-between p-2.5 sm:p-3`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              data-testid="ghost-view-exit"
+              onClick={() => onSetGhostView(false)}
+              className="ui-btn focus-ring-light min-h-[36px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] border border-[#183C34] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+            >
+              <Grid className="w-3.5 h-3.5" />
+              2.5D Blueprint
+            </button>
+
+            <button
+              type="button"
+              data-testid="ghost-walls-toggle"
+              aria-pressed={ghostWallsVisible}
+              onClick={onToggleGhostWalls}
+              className={`ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                ghostWallsVisible
+                  ? 'bg-[#183C34] text-[#FDFBF6] border-[#C4963D]/80'
+                  : 'bg-[#FDFBF6] text-[#1A1F24] border-[#D8D0C2] hover:bg-[#ECE5D7]'
+              }`}
+            >
+              {ghostWallsVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              {ghostWallsVisible ? 'Walls Shown' : 'Walls Hidden'}
+            </button>
+
+            <button
+              type="button"
+              data-testid="ghost-reset-camera"
+              onClick={onResetGhostCamera}
+              className="ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg bg-[#FDFBF6] hover:bg-[#ECE5D7] text-[#1A1F24] border border-[#D8D0C2] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Center View
+            </button>
+
+            {unlockedFloors > 1 && (
+              <div className="flex items-center gap-0.5 bg-[#FDFBF6] p-0.5 rounded-lg border border-[#D8D0C2] shadow-sm">
+                {Array.from({ length: unlockedFloors }).map((_, fIdx) => (
+                  <button
+                    key={fIdx}
+                    type="button"
+                    onClick={() => onSwitchFloor(fIdx)}
+                    className={`min-h-[30px] px-2 rounded-md font-mono-num text-xs font-bold cursor-pointer ${
+                      activeFloor === fIdx
+                        ? 'bg-[#183C34] text-[#FDFBF6]'
+                        : 'text-[#596066] hover:bg-[#ECE5D7]'
+                    }`}
+                  >
+                    {fIdx + 1}F
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="pointer-events-auto px-3 py-1.5 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] text-[11px] font-semibold text-[#1A1F24] shadow-sm">
+            3D Ghost Inspection · {activeFloor + 1}F · Sim Paused
+          </div>
+        </div>
+
+        <div className="flex justify-center">
+          <div className="pointer-events-auto px-3.5 py-1.5 rounded-lg bg-[#1A1F24]/90 text-[#FDFBF6] text-[11px] font-medium shadow-md">
+            Drag to pan · Scroll to zoom · Switch to 2.5D Blueprint to edit
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   /* ==================== 2.5D BLUEPRINT EDITOR (PLACE / WALLS / ROOMS) ==================== */
   return (
     <section
       data-testid="build-mode-view"
       aria-label="2.5D Blueprint Build Mode"
-      className={`fixed left-0 right-0 ${topOffset} ${bottomOffset} z-20 bg-[#f1f5f9] flex ${
+      className={`fixed left-0 right-0 ${topOffset} ${bottomOffset} z-20 bg-[#EFECE4] flex ${
         layout.isPortrait ? 'flex-col' : 'flex-row'
       } overflow-hidden`}
     >
       {/* 2.5D ARCHITECTURAL FLOORPLAN VIEWPORT */}
       <div
         ref={canvasViewportRef}
-        className={`relative flex-1 min-h-0 overflow-hidden bg-[#f1f5f9] flex items-center justify-center select-none ${
+        className={`relative flex-1 min-h-0 overflow-hidden bg-[#EFECE4] flex items-center justify-center select-none ${
           panMode ? 'cursor-grab active:cursor-grabbing' : ''
         }`}
         style={{ touchAction: 'none' }}
@@ -1391,10 +1558,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
           <button
             type="button"
             onClick={() => setShowZones((v) => !v)}
-            className={`ui-btn focus-ring-light min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
+            className={`ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
               showZones
-                ? 'bg-[#183a34] text-white border-[#183a34]'
-                : 'bg-white text-[#334155] border-[#cbd5e1] hover:bg-[#f8fafc]'
+                ? 'bg-[#183C34] text-[#FDFBF6] border-[#183C34]'
+                : 'bg-[#FDFBF6] text-[#1A1F24] border-[#D8D0C2] hover:bg-[#ECE5D7]'
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
@@ -1404,10 +1571,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
           <button
             type="button"
             onClick={() => setPanMode((v) => !v)}
-            className={`ui-btn focus-ring-light min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
+            className={`ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
               panMode
-                ? 'bg-[#b45309] text-white border-[#b45309]'
-                : 'bg-white text-[#334155] border-[#cbd5e1] hover:bg-[#f8fafc]'
+                ? 'bg-[#B45309] text-[#FDFBF6] border-[#B45309]'
+                : 'bg-[#FDFBF6] text-[#1A1F24] border-[#D8D0C2] hover:bg-[#ECE5D7]'
             }`}
             title="Lock drag-only panning (you can also drag anytime)"
           >
@@ -1426,13 +1593,13 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 return nz;
               });
             }}
-            className="ui-btn focus-ring-light min-w-[38px] min-h-[38px] rounded-lg bg-white border border-[#cbd5e1] hover:bg-[#f8fafc] text-[#334155] inline-flex items-center justify-center cursor-pointer shadow-xs"
+            className="ui-btn focus-ring-light min-w-[36px] min-h-[36px] rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#1A1F24] inline-flex items-center justify-center cursor-pointer shadow-xs"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
           <span
             aria-label="Current floorplan zoom"
-            className="min-h-[38px] px-2 rounded-lg bg-white/95 border border-[#cbd5e1] text-[#334155] font-mono-num text-xs font-semibold inline-flex items-center shadow-xs"
+            className="min-h-[36px] px-2 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] text-[#1A1F24] font-mono-num text-xs font-semibold inline-flex items-center shadow-xs"
           >
             {Math.round(zoom * 100)}%
           </span>
@@ -1447,7 +1614,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 return nz;
               });
             }}
-            className="ui-btn focus-ring-light min-w-[38px] min-h-[38px] rounded-lg bg-white border border-[#cbd5e1] hover:bg-[#f8fafc] text-[#334155] inline-flex items-center justify-center cursor-pointer shadow-xs"
+            className="ui-btn focus-ring-light min-w-[36px] min-h-[36px] rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#1A1F24] inline-flex items-center justify-center cursor-pointer shadow-xs"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -1458,10 +1625,45 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               setZoom(fitZoom);
               setPan({ x: 0, y: 0 });
             }}
-            className="ui-btn focus-ring-light min-h-[38px] px-2.5 rounded-lg bg-white border border-[#cbd5e1] hover:bg-[#f8fafc] text-[#475569] text-xs font-semibold cursor-pointer shadow-xs"
+            className="ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#596066] text-xs font-semibold cursor-pointer shadow-xs"
           >
             Fit
           </button>
+
+          <button
+            type="button"
+            data-testid="ghost-view-toggle"
+            onClick={() => onSetGhostView(true)}
+            className="ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#183C34] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="Inspect 3D store layout in read-only Ghost View (walls hidden by default)"
+          >
+            <Box className="w-3.5 h-3.5" />
+            3D Ghost
+          </button>
+
+          {unlockedFloors > 1 && (
+            <div
+              data-testid="build-floor-switcher"
+              className="flex items-center gap-0.5 bg-[#FDFBF6] p-0.5 rounded-lg border border-[#D8D0C2] shadow-xs"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#596066] ml-1.5 mr-0.5" />
+              {Array.from({ length: unlockedFloors }).map((_, fIdx) => (
+                <button
+                  key={fIdx}
+                  type="button"
+                  data-testid={`build-floor-${fIdx + 1}f`}
+                  onClick={() => onSwitchFloor(fIdx)}
+                  className={`min-h-[30px] px-2 rounded-md font-mono-num text-xs font-bold cursor-pointer ${
+                    activeFloor === fIdx
+                      ? 'bg-[#183C34] text-[#FDFBF6]'
+                      : 'text-[#596066] hover:bg-[#ECE5D7]'
+                  }`}
+                >
+                  {fIdx + 1}F
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Floating Pre-Placement Confirm & Rotate Bar over Blueprint */}
@@ -1469,17 +1671,17 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
           <div
             data-testid="blueprint-placement-bar"
             onPointerDown={(e) => e.stopPropagation()}
-            className="ui-anim-scale absolute bottom-3 left-1/2 -translate-x-1/2 z-10 px-3 py-2 rounded-xl bg-white border border-[#cbd5e1] shadow-xl flex items-center gap-2 max-w-[94%]"
+            className="ui-anim-scale absolute bottom-3 left-1/2 -translate-x-1/2 z-10 px-3 py-2 rounded-xl bg-[#FDFBF6] border border-[#D8D0C2] shadow-xl flex items-center gap-2 max-w-[94%]"
           >
             <div className="min-w-0">
-              <div className="text-xs font-bold text-[#1e293b] truncate">
+              <div className="text-xs font-bold text-[#1A1F24] truncate">
                 {FIXTURES[selectedPlaceType].shortName}
                 {stagedCell ? ` @ (${stagedCell.x}, ${stagedCell.z})` : ' — Tap tile to preview'}
               </div>
               {stagedCell && stagedValidation && (
                 <div
                   className={`text-[11px] font-semibold inline-flex items-center gap-1 truncate ${
-                    stagedValidation.valid ? 'text-[#15803d]' : 'text-[#b91c1c]'
+                    stagedValidation.valid ? 'text-[#1E6B52]' : 'text-[#B42318]'
                   }`}
                 >
                   {stagedValidation.valid ? (
@@ -1501,7 +1703,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               type="button"
               data-testid="rotate-preview-btn"
               onClick={() => setRotation(((rotation + 1) % 4) as RotationQuarter)}
-              className="ui-btn focus-ring-light min-h-[36px] px-2.5 rounded-lg bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#1e293b] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              className="ui-btn focus-ring-light min-h-[34px] px-2.5 rounded-lg bg-[#ECE5D7] hover:bg-[#E2D9C7] text-[#1A1F24] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               <RotateCw className="w-3.5 h-3.5" />
               {rotation * 90}°
@@ -1514,7 +1716,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   data-testid="confirm-place-btn"
                   disabled={!stagedValidation?.valid}
                   onClick={handleConfirmStagedPlacement}
-                  className="ui-btn focus-ring-light min-h-[36px] px-3 rounded-lg bg-[#183a34] hover:bg-[#132f2a] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  className="ui-btn focus-ring-light min-h-[34px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#FDFBF6] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Check className="w-3.5 h-3.5" />
                   Place
@@ -1523,9 +1725,9 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   type="button"
                   aria-label="Clear preview"
                   onClick={() => setStagedCell(null)}
-                  className="ui-btn focus-ring-light min-w-[34px] min-h-[36px] rounded-lg border border-[#cbd5e1] hover:bg-[#f1f5f9] inline-flex items-center justify-center cursor-pointer shrink-0"
+                  className="ui-btn focus-ring-light min-w-[34px] min-h-[34px] rounded-lg border border-[#D8D0C2] hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer shrink-0"
                 >
-                  <X className="w-3.5 h-3.5 text-[#475569]" />
+                  <X className="w-3.5 h-3.5 text-[#596066]" />
                 </button>
               </>
             )}
@@ -1546,57 +1748,80 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             viewBox={`0 0 ${svgW} ${svgH}`}
             className="drop-shadow-sm block"
             role="img"
-            aria-label="Interactive store floorplan"
+            aria-label={`Interactive store floorplan (${activeFloor + 1}F)`}
           >
-            <rect x={0} y={0} width={svgW} height={svgH} rx={8} fill="#f8fafc" stroke="#cbd5e1" />
+            <rect x={0} y={0} width={svgW} height={svgH} rx={8} fill="#F6F2EA" stroke="#D8D0C2" strokeWidth={1.25} />
 
             {/* North & West Numeric Tile Rulers */}
-            {Array.from({ length: state.gridWidth }).map((_, x) => (
-              <text
-                key={`rn-${x}`}
-                x={RULER_PAD + x * TILE_PX + TILE_PX / 2}
-                y={RULER_PAD - 10}
-                textAnchor="middle"
-                fontSize={10}
-                fontFamily="JetBrains Mono, monospace"
-                fill="#64748b"
-              >
-                {x}
-              </text>
-            ))}
-            {Array.from({ length: state.gridDepth }).map((_, z) => (
-              <text
-                key={`rw-${z}`}
-                x={RULER_PAD - 12}
-                y={RULER_PAD + z * TILE_PX + TILE_PX / 2 + 3}
-                textAnchor="middle"
-                fontSize={10}
-                fontFamily="JetBrains Mono, monospace"
-                fill="#64748b"
-              >
-                {z}
-              </text>
-            ))}
+            {Array.from({ length: spanW }).map((_, ix) => {
+              const x = minX + ix;
+              return (
+                <text
+                  key={`rn-${x}`}
+                  x={RULER_PAD + ix * TILE_PX + TILE_PX / 2}
+                  y={RULER_PAD - 10}
+                  textAnchor="middle"
+                  fontSize={10.5}
+                  fontFamily="JetBrains Mono, monospace"
+                  fill="#596066"
+                >
+                  {x}
+                </text>
+              );
+            })}
+            {Array.from({ length: spanD }).map((_, iz) => {
+              const z = minZ + iz;
+              return (
+                <text
+                  key={`rw-${z}`}
+                  x={RULER_PAD - 12}
+                  y={RULER_PAD + iz * TILE_PX + TILE_PX / 2 + 3.5}
+                  textAnchor="middle"
+                  fontSize={10.5}
+                  fontFamily="JetBrains Mono, monospace"
+                  fill="#596066"
+                >
+                  {z}
+                </text>
+              );
+            })}
 
             {/* Tile Cells & Zone Tinting */}
-            {Array.from({ length: state.gridDepth }).map((_, z) =>
-              Array.from({ length: state.gridWidth }).map((__, x) => {
+            {Array.from({ length: spanD }).map((_, iz) =>
+              Array.from({ length: spanW }).map((__, ix) => {
+                const x = minX + ix;
+                const z = minZ + iz;
+                if (!isOwnedTile(state.topology, x, z)) {
+                  return (
+                    <rect
+                      key={`void-${x}-${z}`}
+                      x={RULER_PAD + ix * TILE_PX}
+                      y={RULER_PAD + iz * TILE_PX}
+                      width={TILE_PX}
+                      height={TILE_PX}
+                      fill="#E5E0D5"
+                      fillOpacity={0.55}
+                      stroke="rgba(24,32,38,0.08)"
+                      strokeDasharray="3 3"
+                    />
+                  );
+                }
                 const room = rooms.find((r) => r.cells.some((c) => c.x === x && c.z === z));
                 const zone: RoomZone = room?.zone ?? 'retail';
                 const fill = !showZones
-                  ? '#ffffff'
+                  ? '#FDFBF6'
                   : zone === 'storage'
-                  ? '#fef3c7'
-                  : '#ecfdf5';
+                  ? '#E3DDD0'
+                  : '#FBF8F1';
                 return (
                   <rect
                     key={`cell-${x}-${z}`}
-                    x={RULER_PAD + x * TILE_PX}
-                    y={RULER_PAD + z * TILE_PX}
+                    x={RULER_PAD + ix * TILE_PX}
+                    y={RULER_PAD + iz * TILE_PX}
                     width={TILE_PX}
                     height={TILE_PX}
                     fill={fill}
-                    stroke="#cbd5e1"
+                    stroke="rgba(24,32,38,0.08)"
                     strokeWidth={1}
                     className={panMode ? 'cursor-grab' : 'cursor-pointer'}
                     onMouseEnter={() => setHoverCell({ x, z })}
@@ -1607,11 +1832,49 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               })
             )}
 
+            {/* Subtle 5x5 Chunk Boundary Guidelines */}
+            {Array.from({ length: spanW + 1 }).map((_, ix) => {
+              const x = minX + ix;
+              if (x % CHUNK_SIZE !== 0 || ix === 0 || ix === spanW) return null;
+              const px = RULER_PAD + ix * TILE_PX;
+              return (
+                <line
+                  key={`cgx-${x}`}
+                  x1={px}
+                  y1={RULER_PAD}
+                  x2={px}
+                  y2={RULER_PAD + boardH}
+                  stroke="rgba(24,60,52,0.28)"
+                  strokeWidth={1.1}
+                  strokeDasharray="4 4"
+                  pointerEvents="none"
+                />
+              );
+            })}
+            {Array.from({ length: spanD + 1 }).map((_, iz) => {
+              const z = minZ + iz;
+              if (z % CHUNK_SIZE !== 0 || iz === 0 || iz === spanD) return null;
+              const py = RULER_PAD + iz * TILE_PX;
+              return (
+                <line
+                  key={`cgz-${z}`}
+                  x1={RULER_PAD}
+                  y1={py}
+                  x2={RULER_PAD + boardW}
+                  y2={py}
+                  stroke="rgba(24,60,52,0.28)"
+                  strokeWidth={1.1}
+                  strokeDasharray="4 4"
+                  pointerEvents="none"
+                />
+              );
+            })}
+
             {/* Room Labels positioned cleanly over unoccupied open tiles */}
             {showZones &&
               rooms.map((r) => {
                 const occupied = new Set<string>();
-                for (const f of state.fixtures) {
+                for (const f of floorFixtures) {
                   const { w, d } = getFixtureDimensions(f.type, f.rotation);
                   for (let dz = 0; dz < d; dz++) {
                     for (let dx = 0; dx < w; dx++) {
@@ -1621,18 +1884,19 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 }
                 const openCells = r.cells.filter((c) => !occupied.has(`${c.x},${c.z}`));
                 const pool = openCells.length > 0 ? openCells : r.cells;
-                const cx = pool.reduce((s, c) => s + c.x + 0.5, 0) / Math.max(1, pool.length);
-                const cz = pool.reduce((s, c) => s + c.z + 0.5, 0) / Math.max(1, pool.length);
+                const cx = pool.reduce((s, c) => s + (c.x - minX) + 0.5, 0) / Math.max(1, pool.length);
+                const cz = pool.reduce((s, c) => s + (c.z - minZ) + 0.5, 0) / Math.max(1, pool.length);
                 return (
                   <text
                     key={`rlbl-${r.id}`}
                     x={RULER_PAD + cx * TILE_PX}
                     y={RULER_PAD + cz * TILE_PX + 3}
                     textAnchor="middle"
-                    fontSize={10}
+                    fontSize={10.5}
                     fontWeight={700}
-                    fill={r.zone === 'storage' ? '#92400e' : '#065f46'}
-                    opacity={0.72}
+                    letterSpacing="0.08em"
+                    fill={r.zone === 'storage' ? '#6F5328' : '#183C34'}
+                    opacity={0.78}
                     pointerEvents="none"
                   >
                     {r.zone === 'storage' ? 'STORAGE' : 'RETAIL'}
@@ -1640,11 +1904,47 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 );
               })}
 
+            {/* Stairwell Openings Arriving From Floor Below */}
+            {lowerStairsFixtures.map((st) => {
+              const { w, d } = getFixtureDimensions(st.type, st.rotation);
+              const sx = RULER_PAD + (st.gridX - minX) * TILE_PX + 3;
+              const sy = RULER_PAD + (st.gridZ - minZ) * TILE_PX + 3;
+              const sw = w * TILE_PX - 6;
+              const sd = d * TILE_PX - 6;
+              return (
+                <g key={`well-${st.id}`} pointerEvents="none">
+                  <rect
+                    x={sx}
+                    y={sy}
+                    width={sw}
+                    height={sd}
+                    rx={4}
+                    fill="#F3EBDD"
+                    fillOpacity={0.85}
+                    stroke="#C4963D"
+                    strokeWidth={1.75}
+                    strokeDasharray="5 3"
+                  />
+                  <text
+                    x={sx + sw / 2}
+                    y={sy + sd / 2 + 3.5}
+                    textAnchor="middle"
+                    fontSize={10.5}
+                    fontWeight={700}
+                    fontFamily="JetBrains Mono, monospace"
+                    fill="#7C5A1E"
+                  >
+                    WELL {activeFloor}F
+                  </text>
+                </g>
+              );
+            })}
+
             {/* Installed Fixtures with Front-Face Orientation Arrows */}
-            {state.fixtures.map((f: PlacedFixture) => {
+            {floorFixtures.map((f: PlacedFixture) => {
               const { w, d } = getFixtureDimensions(f.type, f.rotation);
-              const fx = RULER_PAD + f.gridX * TILE_PX + 3;
-              const fy = RULER_PAD + f.gridZ * TILE_PX + 3;
+              const fx = RULER_PAD + (f.gridX - minX) * TILE_PX + 3;
+              const fy = RULER_PAD + (f.gridZ - minZ) * TILE_PX + 3;
               const fw = w * TILE_PX - 6;
               const fd = d * TILE_PX - 6;
               const colors = fixtureFillColor(f.type);
@@ -1672,14 +1972,14 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     height={fd}
                     rx={4}
                     fill={colors.fill}
-                    stroke={isSelected ? '#0284c7' : colors.stroke}
+                    stroke={isSelected ? '#C4963D' : colors.stroke}
                     strokeWidth={isSelected ? 3 : 1.75}
                   />
                   <text
                     x={fx + fw / 2}
-                    y={fy + fd / 2 + 3}
+                    y={fy + fd / 2 + 3.5}
                     textAnchor="middle"
-                    fontSize={9.5}
+                    fontSize={10.5}
                     fontWeight={700}
                     fontFamily="JetBrains Mono, monospace"
                     fill={colors.text}
@@ -1693,7 +1993,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             })}
 
             {/* Live Staged or Hover Placement Ghost Preview */}
-            {toolTab === 'place' && selectedPlaceType && activePreviewCell && (
+            {toolTab === 'place' && selectedPlaceType && activePreviewCell && isOwnedTile(state.topology, activePreviewCell.x, activePreviewCell.z) && (
               (() => {
                 const { w, d } = getFixtureDimensions(selectedPlaceType, rotation);
                 const valid = previewValidation?.valid ?? false;
@@ -1701,21 +2001,21 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                 return (
                   <g pointerEvents="none">
                     <rect
-                      x={RULER_PAD + activePreviewCell.x * TILE_PX + 2}
-                      y={RULER_PAD + activePreviewCell.z * TILE_PX + 2}
+                      x={RULER_PAD + (activePreviewCell.x - minX) * TILE_PX + 2}
+                      y={RULER_PAD + (activePreviewCell.z - minZ) * TILE_PX + 2}
                       width={w * TILE_PX - 4}
                       height={d * TILE_PX - 4}
                       rx={4}
                       fill={
                         valid
                           ? isStaged
-                            ? 'rgba(22, 163, 74, 0.38)'
-                            : 'rgba(22, 163, 74, 0.22)'
+                            ? 'rgba(30, 107, 82, 0.34)'
+                            : 'rgba(30, 107, 82, 0.18)'
                           : isStaged
-                          ? 'rgba(220, 38, 38, 0.38)'
-                          : 'rgba(220, 38, 38, 0.22)'
+                          ? 'rgba(180, 35, 24, 0.34)'
+                          : 'rgba(180, 35, 24, 0.18)'
                       }
-                      stroke={valid ? '#15803d' : '#b91c1c'}
+                      stroke={valid ? '#1E6B52' : '#B42318'}
                       strokeWidth={isStaged ? 3 : 2}
                       strokeDasharray={isStaged ? undefined : '4 3'}
                     />
@@ -1731,15 +2031,19 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             )}
 
             {/* All Horizontal & Vertical Grid Edges */}
-            {Array.from({ length: state.gridDepth + 1 }).map((_, z) =>
-              Array.from({ length: state.gridWidth }).map((__, x) =>
-                renderEdgeLine('h', x, z, getHorizontalEdge(state.topology, x, z))
-              )
+            {Array.from({ length: spanD + 1 }).map((_, iz) =>
+              Array.from({ length: spanW }).map((__, ix) => {
+                const x = minX + ix;
+                const z = minZ + iz;
+                return renderEdgeLine('h', x, z, getHorizontalEdge(state.topology, x, z, activeFloor));
+              })
             )}
-            {Array.from({ length: state.gridDepth }).map((_, z) =>
-              Array.from({ length: state.gridWidth + 1 }).map((__, x) =>
-                renderEdgeLine('v', x, z, getVerticalEdge(state.topology, x, z))
-              )
+            {Array.from({ length: spanD }).map((_, iz) =>
+              Array.from({ length: spanW + 1 }).map((__, ix) => {
+                const x = minX + ix;
+                const z = minZ + iz;
+                return renderEdgeLine('v', x, z, getVerticalEdge(state.topology, x, z, activeFloor));
+              })
             )}
           </svg>
         </div>
@@ -1749,13 +2053,13 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
       <aside
         className={
           layout.isPortrait
-            ? `bg-[#f8fafc] border-t border-[#cbd5e1] flex flex-col ${
+            ? `bg-[#FDFBF6] border-t border-[#D8D0C2] flex flex-col ${
                 paletteExpanded ? 'h-[44%]' : 'h-[52px]'
               }`
-            : 'w-[330px] lg:w-[360px] shrink-0 bg-[#f8fafc] border-l border-[#cbd5e1] flex flex-col'
+            : 'w-[330px] lg:w-[360px] shrink-0 bg-[#FDFBF6] border-l border-[#D8D0C2] flex flex-col'
         }
       >
-        <div className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-b border-[#cbd5e1]">
+        <div className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-b border-[#E4DDD0] bg-[#F6F2EA]">
           <div className="grid grid-cols-4 gap-1 flex-1">
             {tabButtons.map((t) => {
               const active = toolTab === t.id;
@@ -1768,10 +2072,10 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                     setToolTab(t.id);
                     setPaletteExpanded(true);
                   }}
-                  className={`ui-btn focus-ring-light min-h-[38px] px-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                  className={`ui-btn focus-ring-light min-h-[36px] px-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-[#183a34] text-white'
-                      : 'text-[#334155] hover:bg-[#e2e8f0]'
+                      ? 'bg-[#183C34] text-[#FDFBF6]'
+                      : 'text-[#596066] hover:bg-[#ECE5D7] hover:text-[#1A1F24]'
                   }`}
                 >
                   {t.icon}
@@ -1784,7 +2088,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
             <button
               type="button"
               onClick={() => setPaletteExpanded((v) => !v)}
-              className="ui-btn focus-ring-light min-h-[38px] px-2 rounded-lg text-xs font-semibold text-[#475569] cursor-pointer"
+              className="ui-btn focus-ring-light min-h-[36px] px-2 rounded-lg text-xs font-semibold text-[#596066] cursor-pointer"
             >
               {paletteExpanded ? 'Hide' : 'Tools'}
             </button>

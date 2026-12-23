@@ -6,27 +6,39 @@
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-    /* Core Retail Palette Tokens */
-    --surface-cream: #fbf8f1;
-    --surface-cream-elevated: #f4eee2;
-    --surface-cream-muted: #ede6d8;
-    --surface-blueprint: #f1f5f9;
-    --ink-primary: #1c2430;
-    --ink-secondary: #394657;
-    --ink-muted: #556373;
-    --accent-forest: #183a34;
-    --accent-forest-hover: #132f2a;
-    --accent-amber: #b45309;
-    --accent-brass: #d4a853;
-    --border-warm: #dfd6c5;
-    --border-card: #e5ddd0;
+    /* Refined Editorial Market Palette */
+    --surface-canvas: #F6F2EA;
+    --surface-paper: #FDFBF6;
+    --surface-stone: #ECE5D7;
+    --surface-vellum: #EFECE4;
+    --surface-cream: #FDFBF6;
+    --surface-cream-elevated: #F6F2EA;
+    --surface-cream-muted: #ECE5D7;
+    --surface-blueprint: #EFECE4;
 
-    /* Compositor Motion Tokens */
+    --ink-primary: #182026;
+    --ink-secondary: #44525E;
+    --ink-muted: #64727D;
+
+    --accent-forest: #183C34;
+    --accent-forest-hover: #122E28;
+    --accent-brass: #C4963D;
+    --accent-amber: #B45309;
+    --accent-clay: #B42318;
+    --accent-sage: #1E6B52;
+
+    --border-hairline: rgba(24, 32, 38, 0.10);
+    --border-strong: rgba(24, 32, 38, 0.18);
+    --border-warm: rgba(24, 32, 38, 0.12);
+    --border-card: rgba(24, 32, 38, 0.10);
+
+    /* Compositor Motion Tokens — Architectural Settle */
     --dur-micro: 120ms;
-    --dur-control: 170ms;
+    --dur-control: 180ms;
     --dur-panel: 220ms;
-    --dur-modal: 240ms;
-    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --dur-modal: 200ms;
+    --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   html,
@@ -37,7 +49,7 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #dce9f2;
+    background-color: var(--surface-canvas);
     color: var(--ink-primary);
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
@@ -49,13 +61,14 @@
   [role="button"]:focus-visible,
   input:focus-visible,
   select:focus-visible {
-    outline: 2px solid var(--accent-forest);
+    outline: 2px solid var(--accent-brass);
     outline-offset: 2px;
   }
 }
 
 .font-display {
   font-family: var(--font-display);
+  text-wrap: balance;
 }
 
 .font-mono-num {
@@ -67,6 +80,52 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Whisper-light organic editorial grain wash (~2% contrast, zero image download) */
+.editorial-paper-grain {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(rgba(24, 32, 38, 0.024) 0.75px, transparent 0.75px),
+    radial-gradient(rgba(196, 150, 61, 0.022) 0.75px, transparent 0.75px);
+  background-size: 14px 14px;
+  background-position: 0 0, 7px 7px;
+}
+
+.editorial-hairline {
+  border-color: var(--border-hairline);
+}
+
+.editorial-surface {
+  background-color: var(--surface-paper);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 12px 32px -18px rgba(24, 32, 38, 0.22);
+}
+
+/* Quiet desktop keycap glyph */
+.ui-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(24, 32, 38, 0.16);
+  background: rgba(253, 251, 246, 0.85);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: 0 1px 0 rgba(24, 32, 38, 0.08);
+}
+
+.ui-keycap-dark {
+  border-color: rgba(253, 251, 246, 0.24);
+  background: rgba(253, 251, 246, 0.12);
+  color: rgba(253, 251, 246, 0.9);
+  box-shadow: none;
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
@@ -76,44 +135,45 @@
 }
 
 .focus-ring-light:focus-visible {
-  outline-color: #e6be67;
+  outline-color: var(--accent-brass);
 }
 
 /* Tactile Micro-Interaction & Card Feedback (Compositor-Safe) */
 .ui-btn {
   transition:
-    transform var(--dur-micro) var(--ease-out-expo),
-    background-color var(--dur-control) ease,
-    border-color var(--dur-control) ease,
-    color var(--dur-control) ease,
+    transform var(--dur-micro) var(--ease-editorial),
+    background-color var(--dur-control) var(--ease-editorial),
+    border-color var(--dur-control) var(--ease-editorial),
+    color var(--dur-control) var(--ease-editorial),
+    opacity var(--dur-control) ease,
     box-shadow var(--dur-control) ease;
 }
 
 .ui-btn:active:not(:disabled) {
-  transform: scale(0.975);
+  transform: scale(0.978);
 }
 
 .ui-card-interactive {
   transition:
-    transform var(--dur-micro) var(--ease-out-expo),
-    border-color var(--dur-control) ease,
-    background-color var(--dur-control) ease,
-    box-shadow var(--dur-control) ease;
+    transform var(--dur-micro) var(--ease-editorial),
+    border-color var(--dur-control) var(--ease-editorial),
+    background-color var(--dur-control) var(--ease-editorial),
+    box-shadow var(--dur-control) var(--ease-editorial);
 }
 
 .ui-card-interactive:hover {
-  box-shadow: 0 8px 20px -10px rgba(24, 58, 52, 0.22);
+  box-shadow: 0 10px 24px -14px rgba(24, 60, 52, 0.24);
 }
 
 .ui-card-interactive:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.988);
 }
 
 /* Entrance Keyframes */
 @keyframes ui-fade-up {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
@@ -124,7 +184,7 @@
 @keyframes ui-scale-in {
   from {
     opacity: 0;
-    transform: scale(0.96) translate3d(0, 4px, 0);
+    transform: scale(0.97) translate3d(0, 3px, 0);
   }
   to {
     opacity: 1;
@@ -135,7 +195,7 @@
 @keyframes ui-slide-up-sheet {
   from {
     opacity: 0;
-    transform: translate3d(0, 16px, 0);
+    transform: translate3d(0, 14px, 0);
   }
   to {
     opacity: 1;
@@ -146,7 +206,7 @@
 @keyframes ui-toast-in {
   from {
     opacity: 0;
-    transform: translate3d(0, -8px, 0) scale(0.97);
+    transform: translate3d(0, -6px, 0) scale(0.98);
   }
   to {
     opacity: 1;
@@ -164,19 +224,19 @@
 }
 
 .ui-anim-fade-up {
-  animation: ui-fade-up var(--dur-panel) var(--ease-out-expo) both;
+  animation: ui-fade-up var(--dur-panel) var(--ease-editorial) both;
 }
 
 .ui-anim-scale {
-  animation: ui-scale-in var(--dur-control) var(--ease-out-expo) both;
+  animation: ui-scale-in var(--dur-modal) var(--ease-editorial) both;
 }
 
 .ui-anim-sheet {
-  animation: ui-slide-up-sheet var(--dur-modal) var(--ease-out-expo) both;
+  animation: ui-slide-up-sheet var(--dur-panel) var(--ease-editorial) both;
 }
 
 .ui-anim-toast {
-  animation: ui-toast-in var(--dur-control) var(--ease-out-expo) both;
+  animation: ui-toast-in var(--dur-control) var(--ease-editorial) both;
 }
 
 .ui-anim-backdrop {
@@ -185,7 +245,7 @@
 
 /* Range Slider Refinement */
 .ui-slider {
-  height: 6px;
+  height: 5px;
   border-radius: 9999px;
   accent-color: var(--accent-forest);
 }
@@ -201,7 +261,7 @@
 }
 
 .drawer-scroll::-webkit-scrollbar-thumb {
-  background: rgba(28, 36, 48, 0.18);
+  background: rgba(24, 32, 38, 0.16);
   border-radius: 9999px;
 }
 

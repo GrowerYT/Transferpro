@@ -48,6 +48,8 @@ export type FixtureType =
   | DisplayFixtureType
   | StorageRackType
   | 'checkout'
+  | 'self_checkout'
+  | 'stairs'
   | 'plant';
 
 export type ProductId = string;
@@ -80,6 +82,55 @@ export type ShopperProfile = 'quick_stop' | 'regular' | 'budget' | 'premium';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 
+export type WeatherKind = 'clear' | 'overcast' | 'rain';
+
+export type MarketingCampaignId = 'flyers' | 'local_radio' | 'digital_blitz';
+
+export type ProductUnlockPackId =
+  | 'range_fresh_market'
+  | 'range_daily_living'
+  | 'range_frozen_vault'
+  | 'range_retail_department'
+  | 'range_tech_luxury';
+
+export interface MarketingCampaignDef {
+  id: MarketingCampaignId;
+  name: string;
+  description: string;
+  costCents: number;
+  durationDays: number;
+  trafficMultiplier: number;
+  regularWeightBonus: number;
+  premiumWeightBonus: number;
+}
+
+export interface ActiveMarketingCampaign {
+  id: MarketingCampaignId;
+  name: string;
+  startedDay: number;
+  remainingOpenMinutes: number;
+  totalOpenMinutes: number;
+  trafficMultiplier: number;
+}
+
+export interface CustomerReview {
+  id: string;
+  day: number;
+  minuteOfDay: number;
+  rating: 1 | 2 | 3 | 4 | 5;
+  profile: ShopperProfile;
+  sentimentTag: string;
+  comment: string;
+}
+
+export interface ProductUnlockPackDef {
+  id: ProductUnlockPackId;
+  name: string;
+  description: string;
+  costCents: number;
+  categoryIds: CategoryId[];
+}
+
 export interface AudioSettings {
   muted: boolean;
   master: number; // 0..100
@@ -90,6 +141,8 @@ export interface AudioSettings {
 export interface UserSettings {
   graphicsQuality: GraphicsQuality;
   graphicsOverridden: boolean;
+  wallsVisible: boolean;
+  dockCollapsed?: boolean;
   audio: AudioSettings;
 }
 
@@ -141,11 +194,13 @@ export interface FixtureDef {
   sellRefundCents: number;
   width: number;
   depth: number;
-  capacity: number; // 40 for displays (4 x 10), 80 for storage racks, 0 for checkout/plant
+  capacity: number; // 40 for displays (4 x 10), 80 for storage racks, 0 for checkout/plant/stairs
   maxSlots: number; // 4 for displays, 0 otherwise
   slotCapacity: number; // 10 per slot for displays
   isDisplay: boolean;
   isCheckout: boolean;
+  isSelfCheckout?: boolean;
+  isStairs?: boolean;
   isStorage: boolean;
   storageRackClass?: 'ambient' | 'chilled' | 'frozen';
   requiredZone: RoomZone | 'any';
@@ -163,10 +218,11 @@ export interface DisplaySlot {
 export interface PlacedFixture {
   id: string;
   type: FixtureType;
+  floor: number; // 0 = 1F, 1 = 2F, 2 = 3F
   gridX: number;
   gridZ: number;
   rotation: RotationQuarter;
-  /** Up to 4 SKU slots for display fixtures (shared 30-unit cap). */
+  /** Up to 4 SKU slots for display fixtures (shared 40-unit cap). */
   slots: DisplaySlot[];
   /** Per-SKU stocked units for storage racks (80-unit cap). */
   storageBins: Record<ProductId, number>;
@@ -174,17 +230,19 @@ export interface PlacedFixture {
   reservedOutBySku: Record<ProductId, number>;
   /** Units reserved on this storage rack for incoming supplier deliveries. */
   reservedIncomingUnits: number;
-  /** Assigned cashier employee id if this is a checkout lane. */
+  /** Assigned cashier employee id if this is a staffed checkout lane. */
   assignedCashierId: string | null;
 }
 
 export interface GridPoint {
   x: number;
   z: number;
+  floor?: number;
 }
 
 export interface RoomInfo {
   id: string;
+  floor: number;
   zone: RoomZone;
   cells: GridPoint[];
   tileCount: number;
@@ -194,16 +252,31 @@ export interface RoomInfo {
   centerZ: number;
 }
 
+export interface TopologyFloorData {
+  /** Horizontal edges keyed by "x,z" where x in [0..49], z in [0..50]. */
+  horizontalEdges: Record<string, EdgeType>;
+  /** Vertical edges keyed by "x,z" where x in [0..50], z in [0..49]. */
+  verticalEdges: Record<string, EdgeType>;
+  /** Zone persisted per tile key "x,z". */
+  tileZones: Record<string, RoomZone>;
+}
+
 export interface StoreTopology {
   gridWidth: number;
   gridDepth: number;
-  /** Horizontal edges keyed by "x,z" where x in [0..W-1], z in [0..D]. */
+  /** Owned 5x5 chunk keys "cx,cz" within 10x10 world [0..9, 0..9]. */
+  ownedChunks: string[];
+  minTileX: number;
+  maxTileX: number;
+  minTileZ: number;
+  maxTileZ: number;
+  unlockedFloors: 1 | 2 | 3;
+  floors: Record<number, TopologyFloorData>;
+  /** Floor 0 mirrors for ergonomic direct access and backward compatibility. */
   horizontalEdges: Record<string, EdgeType>;
-  /** Vertical edges keyed by "x,z" where x in [0..W], z in [0..D-1]. */
   verticalEdges: Record<string, EdgeType>;
-  /** Zone persisted per tile key "x,z" so splits/merges inherit cleanly. */
   tileZones: Record<string, RoomZone>;
-  /** Incremented whenever walls, doors, zones, or dimensions change. */
+  /** Incremented whenever walls, doors, zones, chunks, floors, or dimensions change. */
   topologyVersion: number;
 }
 
@@ -267,6 +340,7 @@ export interface PlayerTimedTask {
 export interface PlayerState {
   x: number;
   z: number;
+  floor: number;
   facingY: number;
   walkPhase: number;
   activeTask: PlayerTimedTask | null;
@@ -290,6 +364,7 @@ export interface Employee {
   shirtHex: string;
   x: number;
   z: number;
+  floor: number;
   facingY: number;
   state: EmployeeStateKind;
   path: GridPoint[];
@@ -330,6 +405,7 @@ export interface Customer {
   skinHex: string;
   x: number;
   z: number;
+  floor: number;
   facingY: number;
   state: 'entering' | 'browsing' | 'picking' | 'queuing' | 'checking_out' | 'leaving';
   path: GridPoint[];
@@ -355,6 +431,7 @@ export interface DailyReport {
   buildSpentCents: number;
   refundsReceivedCents: number;
   wagesPaidCents: number;
+  overtimeWagesPaidCents: number;
   rentPaidCents: number;
   recoveryGrantCents: number;
   customersServed: number;
@@ -377,9 +454,13 @@ export interface SimEvent {
     | 'delivery'
     | 'door_open'
     | 'customer_enter'
-    | 'blocked_staff';
+    | 'blocked_staff'
+    | 'upgrade'
+    | 'marketing'
+    | 'clean';
   x?: number;
   z?: number;
+  floor?: number;
   amountCents?: number;
   label?: string;
 }
@@ -401,7 +482,7 @@ export interface StoreState {
   gridDepth: number;
   cashCents: number;
   day: number;
-  minuteOfDay: number; // 480 (08:00) to 1200 (20:00)
+  minuteOfDay: number; // 0..1439 continuous 24h clock
   speed: 1 | 2;
   storeRating: number; // 1.0 to 5.0
   totalRevenueCents: number;
@@ -409,6 +490,13 @@ export interface StoreState {
   totalItemsSold: number;
   grantsClaimed: number;
   recoveryGrantUsedToday: boolean;
+  operatingHourUpgrades: number; // 0..6
+  activeFloor: number; // 0 | 1 | 2
+  unlockedCategoryIds: CategoryId[];
+  activeCampaign: ActiveMarketingCampaign | null;
+  reviews: CustomerReview[];
+  weather: WeatherKind;
+  cleanliness: number; // 0..100
   topology: StoreTopology;
   player: PlayerState;
   fixtures: PlacedFixture[];

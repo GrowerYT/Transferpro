@@ -20,61 +20,69 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 }) => {
   return (
     <div
-      className="ui-anim-backdrop fixed inset-0 z-50 bg-[#18222d]/55 flex items-center justify-center p-4"
+      className="ui-anim-backdrop fixed inset-0 z-50 bg-[#1A1F24]/50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Game paused"
       onClick={onResume}
     >
       <div
-        className="ui-anim-scale w-full max-w-sm bg-[#fbf8f1] border border-[#d6ccbc] rounded-2xl p-6 shadow-2xl"
+        className="ui-anim-scale w-full max-w-sm bg-[#FDFBF6] border border-[#D8D0C2] rounded-xl p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="font-display text-2xl font-bold text-[#1c2430] mb-1">Store Paused</h2>
-        <p className="text-xs text-[#556373] mb-5">
+        <h2 className="font-display text-2xl font-bold text-[#1A1F24] tracking-tight mb-0.5">
+          Store Paused
+        </h2>
+        <p className="text-xs text-[#596066] mb-5">
           Day {state.day} · {state.storeName}
         </p>
 
-        <div className="grid grid-cols-3 gap-2 mb-5">
-          <div className="p-2.5 rounded-xl bg-[#f3ede1] text-center">
-            <div className="text-[10px] text-[#627080] uppercase font-semibold">Cash</div>
-            <div className="font-mono-num text-sm font-bold text-[#134b3e]">
+        <div className="grid grid-cols-3 border-y border-[#E4DDD0] py-3 mb-5 divide-x divide-[#E4DDD0]">
+          <div className="px-2 text-center">
+            <div className="text-[10px] text-[#596066] uppercase tracking-wider font-semibold">
+              Cash
+            </div>
+            <div className="font-mono-num text-sm font-bold text-[#1E6B52] mt-0.5">
               {formatMoney(state.cashCents)}
             </div>
           </div>
-          <div className="p-2.5 rounded-xl bg-[#f3ede1] text-center">
-            <div className="text-[10px] text-[#627080] uppercase font-semibold">Served</div>
-            <div className="font-mono-num text-sm font-bold text-[#1c2430]">
+          <div className="px-2 text-center">
+            <div className="text-[10px] text-[#596066] uppercase tracking-wider font-semibold">
+              Served
+            </div>
+            <div className="font-mono-num text-sm font-bold text-[#1A1F24] mt-0.5">
               {state.totalCustomersServed}
             </div>
           </div>
-          <div className="p-2.5 rounded-xl bg-[#f3ede1] text-center">
-            <div className="text-[10px] text-[#627080] uppercase font-semibold">Rating</div>
-            <div className="font-mono-num text-sm font-bold text-[#b45309]">
+          <div className="px-2 text-center">
+            <div className="text-[10px] text-[#596066] uppercase tracking-wider font-semibold">
+              Rating
+            </div>
+            <div className="font-mono-num text-sm font-bold text-[#B45309] mt-0.5">
               {state.storeRating.toFixed(1)}
             </div>
           </div>
         </div>
 
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           <button
             type="button"
             onClick={onResume}
-            className="ui-btn focus-ring-light w-full min-h-[46px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] font-semibold text-sm cursor-pointer"
+            className="ui-btn focus-ring-light w-full min-h-[44px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] font-semibold text-sm cursor-pointer"
           >
             Resume Store
           </button>
           <button
             type="button"
             onClick={onSaveNow}
-            className="ui-btn w-full min-h-[44px] rounded-xl bg-[#ede6d8] hover:bg-[#e1d8c6] text-[#1c2430] font-semibold text-sm cursor-pointer"
+            className="ui-btn w-full min-h-[42px] rounded-lg bg-[#ECE5D7] hover:bg-[#E2D9C7] text-[#1A1F24] font-semibold text-sm cursor-pointer"
           >
             Save Offline
           </button>
           <button
             type="button"
             onClick={onReturnTitle}
-            className="ui-btn w-full min-h-[44px] rounded-xl bg-transparent hover:bg-[#ede6d8] text-[#556373] font-medium text-sm cursor-pointer"
+            className="ui-btn w-full min-h-[40px] rounded-lg bg-transparent hover:bg-[#ECE5D7]/70 text-[#596066] font-medium text-sm cursor-pointer"
           >
             Return to Title
           </button>
@@ -101,56 +109,59 @@ export const DayReportModal: React.FC<DayReportModalProps> = ({
 
   return (
     <div
-      className="ui-anim-backdrop fixed inset-0 z-50 bg-[#18222d]/55 flex items-center justify-center p-4"
+      className="ui-anim-backdrop fixed inset-0 z-50 bg-[#1A1F24]/50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Day ${report.day} summary`}
     >
-      <div className="ui-anim-scale w-full max-w-md bg-[#fbf8f1] border border-[#d6ccbc] rounded-2xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto drawer-scroll">
-        <h2 className="font-display text-2xl font-bold text-[#1c2430]">
+      <div className="ui-anim-scale w-full max-w-md bg-[#FDFBF6] border border-[#D8D0C2] rounded-xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto drawer-scroll">
+        <div className="text-[10px] font-semibold uppercase tracking-widest text-[#C4963D] mb-0.5">
+          Closing Statement
+        </div>
+        <h2 className="font-display text-2xl font-bold text-[#1A1F24] tracking-tight">
           Day {report.day} Closing Ledger
         </h2>
-        <p className="text-xs text-[#556373] mt-0.5 mb-4">
+        <p className="text-xs text-[#596066] mt-0.5 mb-4">
           {report.customersServed} shoppers served · {report.itemsSold} items sold
           {report.customersAbandoned > 0 ? ` · ${report.customersAbandoned} left` : ''}
         </p>
 
-        <div className="space-y-2 text-sm border-y border-[#e4dccb] py-3 mb-4 font-mono-num">
+        <div className="space-y-2 text-sm border-y border-[#E4DDD0] py-3 mb-4 font-mono-num">
           <div className="flex justify-between">
-            <span className="font-sans text-[#475569]">Gross Sales</span>
-            <span className="font-semibold text-[#134b3e]">+{formatMoney(report.revenueCents)}</span>
+            <span className="font-sans text-[#596066]">Gross Sales</span>
+            <span className="font-semibold text-[#1E6B52]">+{formatMoney(report.revenueCents)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="font-sans text-[#475569]">Cost of Goods Sold</span>
-            <span className="text-[#475569]">-{formatMoney(report.cogsCents)}</span>
+            <span className="font-sans text-[#596066]">Cost of Goods Sold</span>
+            <span className="text-[#596066]">-{formatMoney(report.cogsCents)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="font-sans text-[#475569]">Gross Profit</span>
-            <span className="font-semibold text-[#183a34]">{formatMoney(report.grossProfitCents)}</span>
+            <span className="font-sans text-[#596066]">Gross Profit</span>
+            <span className="font-semibold text-[#183C34]">{formatMoney(report.grossProfitCents)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="font-sans text-[#475569]">Wholesale Orders</span>
-            <span className="text-[#475569]">-{formatMoney(report.wholesaleSpentCents)}</span>
+            <span className="font-sans text-[#596066]">Wholesale Orders</span>
+            <span className="text-[#596066]">-{formatMoney(report.wholesaleSpentCents)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="font-sans text-[#475569]">Staff Wages</span>
-            <span className="text-[#475569]">-{formatMoney(report.wagesPaidCents)}</span>
+            <span className="font-sans text-[#596066]">Staff Wages</span>
+            <span className="text-[#596066]">-{formatMoney(report.wagesPaidCents)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="font-sans text-[#475569]">Store Rent</span>
-            <span className="text-[#475569]">-{formatMoney(report.rentPaidCents)}</span>
+            <span className="font-sans text-[#596066]">Store Rent</span>
+            <span className="text-[#596066]">-{formatMoney(report.rentPaidCents)}</span>
           </div>
           {report.recoveryGrantCents > 0 && (
             <div className="flex justify-between">
-              <span className="font-sans text-[#92400e]">Recovery Grant</span>
-              <span className="font-semibold text-[#b45309]">
+              <span className="font-sans text-[#92400E]">Recovery Grant</span>
+              <span className="font-semibold text-[#B45309]">
                 +{formatMoney(report.recoveryGrantCents)}
               </span>
             </div>
           )}
-          <div className="flex justify-between pt-2 border-t border-[#e4dccb] font-bold text-base">
-            <span className="font-sans text-[#1c2430]">Net Cash Flow</span>
-            <span className={report.netProfitCents >= 0 ? 'text-[#134b3e]' : 'text-[#b91c1c]'}>
+          <div className="flex justify-between pt-2 border-t border-[#E4DDD0] font-bold text-base">
+            <span className="font-sans text-[#1A1F24]">Net Cash Flow</span>
+            <span className={report.netProfitCents >= 0 ? 'text-[#1E6B52]' : 'text-[#B42318]'}>
               {report.netProfitCents >= 0 ? '+' : ''}
               {formatMoney(report.netProfitCents)}
             </span>
@@ -158,17 +169,17 @@ export const DayReportModal: React.FC<DayReportModalProps> = ({
         </div>
 
         {grantEligible && (
-          <div className="mb-4 p-3 rounded-xl bg-[#fef3c7] border border-[#f59e0b]/40">
-            <div className="text-xs font-bold text-[#92400e] mb-1">
+          <div className="mb-4 p-3 rounded-lg bg-[#F6EEE0] border-l-2 border-[#C4963D]">
+            <div className="text-xs font-bold text-[#92400E] mb-1">
               Cash Low — Small Business Recovery Ready
             </div>
-            <p className="text-xs text-[#78350f] mb-2">
+            <p className="text-xs text-[#6B5740] mb-2">
               Financial shortfalls never end your store. Claim a local recovery grant to restock and continue.
             </p>
             <button
               type="button"
               onClick={onClaimGrant}
-              className="w-full min-h-[42px] rounded-lg bg-[#b45309] hover:bg-[#92400e] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full min-h-[40px] rounded-lg bg-[#B45309] hover:bg-[#92400E] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <LifeBuoy className="w-4 h-4" />
               Claim Recovery Grant (+{formatMoney(RECOVERY_GRANT_AMOUNT_CENTS)})
@@ -179,7 +190,7 @@ export const DayReportModal: React.FC<DayReportModalProps> = ({
         <button
           type="button"
           onClick={onStartNextDay}
-          className="ui-btn focus-ring-light w-full min-h-[46px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] font-semibold text-sm cursor-pointer"
+          className="ui-btn focus-ring-light w-full min-h-[44px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] font-semibold text-sm cursor-pointer"
         >
           Open Day {report.day + 1}
         </button>
@@ -203,19 +214,19 @@ export const CorruptSaveModal: React.FC<CorruptSaveModalProps> = ({
 }) => {
   return (
     <div
-      className="ui-anim-backdrop fixed inset-0 z-50 bg-[#18222d]/65 flex items-center justify-center p-4"
+      className="ui-anim-backdrop fixed inset-0 z-50 bg-[#1A1F24]/60 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Save recovery required"
     >
-      <div className="ui-anim-scale w-full max-w-md bg-[#fbf8f1] border border-[#d6ccbc] rounded-2xl p-6 shadow-2xl space-y-4">
+      <div className="ui-anim-scale w-full max-w-md bg-[#FDFBF6] border border-[#D8D0C2] rounded-xl p-6 shadow-2xl space-y-4">
         <div className="flex items-start gap-3">
-          <AlertTriangle className="w-6 h-6 text-[#b45309] shrink-0 mt-0.5" />
+          <AlertTriangle className="w-5 h-5 text-[#B45309] shrink-0 mt-0.5" />
           <div>
-            <h2 className="font-display text-xl font-bold text-[#1c2430]">
+            <h2 className="font-display text-xl font-bold text-[#1A1F24]">
               Saved Store Recovery
             </h2>
-            <p className="text-xs text-[#556373] mt-1">{message}</p>
+            <p className="text-xs text-[#596066] mt-1">{message}</p>
           </div>
         </div>
 
@@ -224,7 +235,7 @@ export const CorruptSaveModal: React.FC<CorruptSaveModalProps> = ({
             <button
               type="button"
               onClick={onRetryV1Migration}
-              className="ui-btn focus-ring-light w-full min-h-[44px] rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] font-semibold text-sm cursor-pointer"
+              className="ui-btn focus-ring-light w-full min-h-[42px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] font-semibold text-sm cursor-pointer"
             >
               Retry Legacy v1 Migration
             </button>
@@ -232,7 +243,7 @@ export const CorruptSaveModal: React.FC<CorruptSaveModalProps> = ({
           <button
             type="button"
             onClick={onStartFresh}
-            className="ui-btn w-full min-h-[44px] rounded-xl bg-[#ede6d8] hover:bg-[#e1d8c6] text-[#1c2430] font-semibold text-sm cursor-pointer"
+            className="ui-btn w-full min-h-[42px] rounded-lg bg-[#ECE5D7] hover:bg-[#E2D9C7] text-[#1A1F24] font-semibold text-sm cursor-pointer"
           >
             Start Fresh Store
           </button>
@@ -241,3 +252,4 @@ export const CorruptSaveModal: React.FC<CorruptSaveModalProps> = ({
     </div>
   );
 };
+

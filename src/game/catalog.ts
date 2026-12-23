@@ -1,4 +1,13 @@
-import type { CategoryId, FixtureDef, FixtureType, ShopperProfile } from './types';
+import type {
+  CategoryId,
+  FixtureDef,
+  FixtureType,
+  MarketingCampaignDef,
+  MarketingCampaignId,
+  ProductUnlockPackDef,
+  ShopperProfile,
+  WeatherKind,
+} from './types';
 
 export * from './products';
 
@@ -106,10 +115,49 @@ export const FIXTURES: Record<FixtureType, FixtureDef> = {
     slotCapacity: 0,
     isDisplay: false,
     isCheckout: true,
+    isSelfCheckout: false,
     isStorage: false,
     requiredZone: 'retail',
     decorAppeal: 0,
     description: 'Shoppers queue here to pay. Ring up manually or staff with an associate.',
+  },
+  self_checkout: {
+    type: 'self_checkout',
+    name: 'Self-Checkout Kiosk',
+    shortName: 'Self-Scan',
+    costCents: 42000,
+    sellRefundCents: 25000,
+    width: 1,
+    depth: 1,
+    capacity: 0,
+    maxSlots: 0,
+    slotCapacity: 0,
+    isDisplay: false,
+    isCheckout: true,
+    isSelfCheckout: true,
+    isStorage: false,
+    requiredZone: 'retail',
+    decorAppeal: 1,
+    description: 'Compact automated terminal where shoppers scan and pay without a cashier.',
+  },
+  stairs: {
+    type: 'stairs',
+    name: 'Staircase',
+    shortName: 'Stairs',
+    costCents: 35000,
+    sellRefundCents: 20000,
+    width: 1,
+    depth: 2,
+    capacity: 0,
+    maxSlots: 0,
+    slotCapacity: 0,
+    isDisplay: false,
+    isCheckout: false,
+    isStairs: true,
+    isStorage: false,
+    requiredZone: 'any',
+    decorAppeal: 0,
+    description: 'Connects the current floor to the level directly above for staff and shoppers.',
   },
   storage: {
     type: 'storage',
@@ -257,9 +305,184 @@ export const RECOVERY_GRANT_AMOUNT_CENTS = 35000; // $350.00
 export const WALL_COST_CENTS = 2000; // $20.00
 export const DOOR_COST_CENTS = 9000; // $90.00
 
-export const OPENING_MINUTE = 480; // 08:00
-export const LAST_ENTRY_MINUTE = 1170; // 19:30
-export const CLOSING_MINUTE = 1200; // 20:00
+export const WORLD_CHUNKS = 10;
+export const CHUNK_SIZE = 5;
+export const WORLD_TILES = WORLD_CHUNKS * CHUNK_SIZE; // 50x50
+export const STARTER_CHUNKS = ['4,4', '4,5', '5,4', '5,5'];
+export const BASE_CHUNK_COST_CENTS = 40000; // $400
+export const CHUNK_COST_MULTIPLIER = 1.5;
+export const CHUNK_EXTRA_RENT_CENTS = 600; // +$6/day per chunk beyond starter 4
+
+export const FLOOR_HEIGHT = 3.2;
+export const MAX_UNLOCKED_FLOORS = 3;
+export const FLOOR_UNLOCK_COSTS_CENTS: Record<2 | 3, number> = {
+  2: 160000, // $1,600 for 2F
+  3: 320000, // $3,200 for 3F
+};
+export const FLOOR_EXTRA_RENT_CENTS = 3500; // +$35/day per upper floor
+
+export function computeNextChunkCostCents(ownedChunkCount: number): number {
+  const extraOwned = Math.max(0, ownedChunkCount - STARTER_CHUNKS.length);
+  const raw = BASE_CHUNK_COST_CENTS * Math.pow(CHUNK_COST_MULTIPLIER, extraOwned);
+  return Math.round(raw / 5000) * 5000;
+}
+
+export const MINUTES_PER_DAY = 1440;
+export const OPENING_MINUTE = 600; // Default 10:00
+export const LAST_ENTRY_MINUTE = 1290; // Default 21:30
+export const CLOSING_MINUTE = 1320; // Default 22:00
+export const MAX_OPERATING_HOUR_UPGRADES = 6;
+export const OPERATING_HOUR_UPGRADE_COSTS_CENTS = [
+  45000,
+  60000,
+  75000,
+  95000,
+  120000,
+  150000,
+];
+
+export interface OperatingSchedule {
+  upgrades: number;
+  openMinute: number;
+  closeMinute: number;
+  lastEntryMinute: number;
+  openHours: number;
+  overtimeHours: number;
+}
+
+export function getOperatingSchedule(upgrades: number): OperatingSchedule {
+  const clamped = Math.max(0, Math.min(MAX_OPERATING_HOUR_UPGRADES, Math.floor(upgrades)));
+  const eveningExtensions = Math.min(2, clamped);
+  const morningExtensions = Math.max(0, clamped - 2);
+  const openMinute = OPENING_MINUTE - morningExtensions * 60;
+  const closeMinute = CLOSING_MINUTE + eveningExtensions * 60;
+  const lastEntryMinute = closeMinute - 30;
+  const openHours = 12 + clamped;
+  return {
+    upgrades: clamped,
+    openMinute,
+    closeMinute,
+    lastEntryMinute,
+    openHours,
+    overtimeHours: clamped,
+  };
+}
+
+export function isStoreOpenAtMinute(minuteOfDay: number, upgrades: number): boolean {
+  const sched = getOperatingSchedule(upgrades);
+  return minuteOfDay >= sched.openMinute && minuteOfDay < sched.closeMinute;
+}
+
+export function isLastEntryOpenAtMinute(minuteOfDay: number, upgrades: number): boolean {
+  const sched = getOperatingSchedule(upgrades);
+  return minuteOfDay >= sched.openMinute && minuteOfDay < sched.lastEntryMinute;
+}
+
+export function computeEmployeeDailyWageBreakdown(
+  dailyWageCents: number,
+  operatingHourUpgrades: number
+): {
+  baseWageCents: number;
+  overtimeWageCents: number;
+  totalWageCents: number;
+  overtimeHours: number;
+} {
+  const overtimeHours = Math.max(0, getOperatingSchedule(operatingHourUpgrades).overtimeHours);
+  const overtimeWageCents =
+    overtimeHours > 0 ? Math.round((dailyWageCents / 12) * 2 * overtimeHours) : 0;
+  return {
+    baseWageCents: dailyWageCents,
+    overtimeWageCents,
+    totalWageCents: dailyWageCents + overtimeWageCents,
+    overtimeHours,
+  };
+}
+
+export const STARTER_UNLOCKED_CATEGORIES: CategoryId[] = [
+  'CAT-01', // Sweets & Snacks
+  'CAT-02', // Non-alcoholic Beverages
+  'CAT-05', // Breakfast & Bakery
+  'CAT-07', // Pantry & Dry Goods
+  'CAT-08', // Household & Cleaning Supplies
+];
+
+export const PRODUCT_UNLOCK_PACKS: ProductUnlockPackDef[] = [
+  {
+    id: 'range_fresh_market',
+    name: 'Fresh Produce, Dairy & Deli',
+    description: 'Unlock Fresh Produce, Dairy, Meat & Seafood, and Deli (pairs with chilled racks & coolers).',
+    costCents: 16000,
+    categoryIds: ['CAT-04', 'CAT-06', 'CAT-10', 'CAT-11'],
+  },
+  {
+    id: 'range_daily_living',
+    name: 'Personal, Pet & Baby Care',
+    description: 'Unlock Health & Personal Care, Pet Supplies, and Baby Essentials for repeat baskets.',
+    costCents: 20000,
+    categoryIds: ['CAT-12', 'CAT-13', 'CAT-14'],
+  },
+  {
+    id: 'range_frozen_vault',
+    name: 'Frozen Foods Department',
+    description: 'Unlock Frozen Foods (requires a Frozen Storage Rack and Freezer Display).',
+    costCents: 24000,
+    categoryIds: ['CAT-03'],
+  },
+  {
+    id: 'range_retail_department',
+    name: 'Apparel, Toys, Sports & Home',
+    description: 'Unlock Clothing, Toys & Games, Sports & Outdoor, and Home & Kitchen merchandise.',
+    costCents: 34000,
+    categoryIds: ['CAT-15', 'CAT-16', 'CAT-17', 'CAT-18'],
+  },
+  {
+    id: 'range_tech_luxury',
+    name: 'Electronics, Appliances & Luxury',
+    description: 'Unlock Tech Accessories, Smart Appliances, and high-margin Luxury Showcase goods.',
+    costCents: 48000,
+    categoryIds: ['CAT-09', 'CAT-19', 'CAT-20'],
+  },
+];
+
+export const MARKETING_CAMPAIGNS: Record<MarketingCampaignId, MarketingCampaignDef> = {
+  flyers: {
+    id: 'flyers',
+    name: 'Neighborhood Flyers',
+    description: 'Boosts foot traffic by +25% for 1 full operating day.',
+    costCents: 8000,
+    durationDays: 1,
+    trafficMultiplier: 1.25,
+    regularWeightBonus: 5,
+    premiumWeightBonus: 0,
+  },
+  local_radio: {
+    id: 'local_radio',
+    name: 'Local Radio Spot',
+    description: 'Boosts foot traffic by +45% for 2 operating days and attracts regular shoppers.',
+    costCents: 22000,
+    durationDays: 2,
+    trafficMultiplier: 1.45,
+    regularWeightBonus: 12,
+    premiumWeightBonus: 4,
+  },
+  digital_blitz: {
+    id: 'digital_blitz',
+    name: 'Citywide Digital Blitz',
+    description: 'Boosts foot traffic by +70% for 3 operating days and draws premium buyers.',
+    costCents: 45000,
+    durationDays: 3,
+    trafficMultiplier: 1.7,
+    regularWeightBonus: 15,
+    premiumWeightBonus: 12,
+  },
+};
+
+export const MARKETING_CAMPAIGN_LIST: MarketingCampaignDef[] = Object.values(MARKETING_CAMPAIGNS);
+
+export const WEATHER_LIST: WeatherKind[] = ['clear', 'overcast', 'rain'];
+export const MAX_REVIEWS = 30;
+export const CLEANLINESS_DECAY_PER_SALE = 1.4;
+export const CLEANLINESS_LOW_THRESHOLD = 45;
 
 export const FIXED_SIM_STEP_SEC = 0.1;
 export const MAX_FRAME_DELTA_SEC = 0.25;
@@ -371,6 +594,8 @@ export function createEmptyBuildInventory(): {
       freezer: 0,
       secure_cabinet: 0,
       checkout: 0,
+      self_checkout: 0,
+      stairs: 0,
       storage: 0,
       chilled_storage: 0,
       frozen_storage: 0,

@@ -5,7 +5,9 @@ import {
   detectRooms,
   edgeKey,
   getEdgeType,
+  getFloorTopology,
   resolveActorCollisionEscape,
+  syncFloorZeroMirror,
   syncTileZonesFromRooms,
   validateEdgeEdit,
   type EdgeSpec,
@@ -86,7 +88,8 @@ export function placeFixtureFromInventory(
   type: FixtureType,
   gridX: number,
   gridZ: number,
-  rotation: RotationQuarter
+  rotation: RotationQuarter,
+  floor = state.activeFloor ?? 0
 ): { state: StoreState; ok: boolean; fixtureId?: string; error?: string } {
   const owned = state.buildInventory.fixtures[type] ?? 0;
   if (owned <= 0) {
@@ -97,7 +100,7 @@ export function placeFixtureFromInventory(
     };
   }
 
-  const check = canPlaceFixture(state, type, gridX, gridZ, rotation);
+  const check = canPlaceFixture(state, type, gridX, gridZ, rotation, undefined, floor);
   if (!check.valid) {
     return { state, ok: false, error: check.reason };
   }
@@ -106,6 +109,7 @@ export function placeFixtureFromInventory(
   const placed: PlacedFixture = {
     id,
     type,
+    floor,
     gridX,
     gridZ,
     rotation,
@@ -117,12 +121,14 @@ export function placeFixtureFromInventory(
   };
 
   const nextFixtures = [...state.fixtures, placed];
+  const playerFloor = state.player.floor ?? 0;
   const safePlayer = resolveActorCollisionEscape(
     state.topology,
     nextFixtures,
     state.player.x,
     state.player.z,
-    PLAYER_RADIUS
+    PLAYER_RADIUS,
+    playerFloor
   );
 
   return {
@@ -161,6 +167,7 @@ export function rotateInstalledFixture(
   const target = state.fixtures.find((f) => f.id === fixtureId);
   if (!target) return { state, ok: false, error: 'Fixture not found' };
 
+  const targetFloor = target.floor ?? 0;
   const nextRotation = ((target.rotation + 1) % 4) as RotationQuarter;
   const check = canPlaceFixture(
     state,
@@ -168,7 +175,8 @@ export function rotateInstalledFixture(
     target.gridX,
     target.gridZ,
     nextRotation,
-    target.id
+    target.id,
+    targetFloor
   );
   if (!check.valid) {
     return { state, ok: false, error: check.reason ?? 'Cannot rotate fixture here' };
@@ -182,7 +190,8 @@ export function rotateInstalledFixture(
     nextFixtures,
     state.player.x,
     state.player.z,
-    PLAYER_RADIUS
+    PLAYER_RADIUS,
+    state.player.floor ?? 0
   );
 
   return {
@@ -334,10 +343,10 @@ export function sellInstalledFixture(
   const refundCents = FIXTURES[target.type].sellRefundCents;
   const actors = cleanupActorsReferencingFixture(state, fixtureId, prep.fixtures);
 
-  const remainingCheckouts = prep.fixtures.filter((f) => f.type === 'checkout').length;
+  const remainingCheckouts = prep.fixtures.filter((f) => FIXTURES[f.type].isCheckout).length;
   const warning =
-    target.type === 'checkout' && remainingCheckouts === 0
-      ? 'No Checkout Lane placed — shoppers cannot check out until you place one.'
+    FIXTURES[target.type].isCheckout && remainingCheckouts === 0
+      ? 'No Checkout Lane or Self-Scan placed — shoppers cannot check out until you place one.'
       : undefined;
 
   return {
@@ -369,12 +378,14 @@ export interface FoundationEdgeChange {
 
 export function computeFoundationDelta(
   state: StoreState,
-  changes: FoundationEdgeChange[]
+  changes: FoundationEdgeChange[],
+  floor = state.activeFloor ?? 0
 ): { wallsDelta: number; doorsDelta: number } {
   let wallsDelta = 0;
   let doorsDelta = 0;
   for (const ch of changes) {
-    const curr = getEdgeType(state.topology, ch.edge);
+    const edgeFloor = ch.edge.floor ?? floor;
+    const curr = getEdgeType(state.topology, ch.edge, edgeFloor);
     if (curr === ch.nextType) continue;
     if (curr === 'wall') wallsDelta -= 1;
     if (curr === 'door') doorsDelta -= 1;
@@ -390,11 +401,12 @@ export function computeFoundationDelta(
  */
 export function applyFoundationChanges(
   state: StoreState,
-  changes: FoundationEdgeChange[]
+  changes: FoundationEdgeChange[],
+  floor = state.activeFloor ?? 0
 ): { state: StoreState; ok: boolean; error?: string } {
   if (changes.length === 0) return { state, ok: true };
 
-  const { wallsDelta, doorsDelta } = computeFoundationDelta(state, changes);
+  const { wallsDelta, doorsDelta } = computeFoundationDelta(state, changes, floor);
   if (wallsDelta > state.buildInventory.walls) {
     return {
       state,
@@ -410,29 +422,38 @@ export function applyFoundationChanges(
     };
   }
 
-  let simTopo = {
-    ...state.topology,
-    horizontalEdges: { ...state.topology.horizontalEdges },
-    verticalEdges: { ...state.topology.verticalEdges },
-    tileZones: { ...state.topology.tileZones },
+  const fd = getFloorTopology(state.topology, floor);
+  const nextFd = {
+    horizontalEdges: { ...fd.horizontalEdges },
+    verticalEdges: { ...fd.verticalEdges },
+    tileZones: { ...fd.tileZones },
   };
+  let simTopo = syncFloorZeroMirror({
+    ...state.topology,
+    floors: {
+      ...state.topology.floors,
+      [floor]: nextFd,
+    },
+  });
 
   for (const ch of changes) {
-    const curr = getEdgeType(simTopo, ch.edge);
+    const edgeFloor = ch.edge.floor ?? floor;
+    const curr = getEdgeType(simTopo, ch.edge, edgeFloor);
     if (curr === ch.nextType) continue;
-    const valid = validateEdgeEdit(simTopo, state.fixtures, ch.edge, ch.nextType);
+    const valid = validateEdgeEdit(simTopo, state.fixtures, ch.edge, ch.nextType, edgeFloor);
     if (!valid.valid) {
       return { state, ok: false, error: valid.reason };
     }
+    const targetFd = getFloorTopology(simTopo, edgeFloor);
     if (ch.edge.orientation === 'h') {
-      simTopo.horizontalEdges[edgeKey(ch.edge.x, ch.edge.z)] = ch.nextType;
+      targetFd.horizontalEdges[edgeKey(ch.edge.x, ch.edge.z)] = ch.nextType;
     } else {
-      simTopo.verticalEdges[edgeKey(ch.edge.x, ch.edge.z)] = ch.nextType;
+      targetFd.verticalEdges[edgeKey(ch.edge.x, ch.edge.z)] = ch.nextType;
     }
   }
 
-  const recomputedRooms = detectRooms(simTopo, state.fixtures);
-  simTopo = syncTileZonesFromRooms(simTopo, recomputedRooms);
+  const recomputedRooms = detectRooms(simTopo, state.fixtures, floor);
+  simTopo = syncTileZonesFromRooms(simTopo, recomputedRooms, floor);
   simTopo.topologyVersion = state.topology.topologyVersion + 1;
 
   const safePlayer = resolveActorCollisionEscape(
@@ -440,7 +461,8 @@ export function applyFoundationChanges(
     state.fixtures,
     state.player.x,
     state.player.z,
-    PLAYER_RADIUS
+    PLAYER_RADIUS,
+    state.player.floor ?? 0
   );
 
   return {

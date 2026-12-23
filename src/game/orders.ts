@@ -1,5 +1,5 @@
-import { FIXTURES, PRODUCTS, SUPPLIERS } from './catalog';
-import { planRackAllocations } from './inventory';
+import { CATEGORIES, FIXTURES, PRODUCTS, SUPPLIERS } from './catalog';
+import { isCategoryUnlocked, planRackAllocations } from './inventory';
 import { formatMoney } from './rng';
 import type {
   ProductId,
@@ -41,8 +41,7 @@ export function getRefundableInTransitCents(state: StoreState): number {
 
 /**
  * Places a multi-line supplier Purchase Order for a single supplier (SUP-01..SUP-04).
- * Validates cash & free compatible storage rack capacity atomically, deducts cash,
- * and reserves exact rack allocations.
+ * Validates cash, category unlock, & free compatible storage rack capacity atomically.
  */
 export function createSupplierOrder(
   state: StoreState,
@@ -62,6 +61,14 @@ export function createSupplierOrder(
   for (const item of validItems) {
     const prod = PRODUCTS[item.skuId];
     if (!prod) return { state, ok: false, error: `Unknown SKU ${item.skuId}` };
+    if (!isCategoryUnlocked(state, prod.categoryId)) {
+      const catName = CATEGORIES[prod.categoryId]?.name ?? prod.categoryId;
+      return {
+        state,
+        ok: false,
+        error: `${catName} is locked. Unlock its product range in Store → Operations first.`,
+      };
+    }
     if (prod.supplierId !== supplierId) {
       return {
         state,

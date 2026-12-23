@@ -1,15 +1,17 @@
 import {
   AUTO_LOW_STOCK_THRESHOLD,
-  computeEmployeeLevel,
+  CLEANLINESS_DECAY_PER_SALE,
   FIXTURES,
   PLAYER_RADIUS,
   PRODUCTS,
   STOCKER_MAX_CARRY,
+  computeEmployeeLevel,
+  isStoreOpenAtMinute,
 } from './catalog';
+import { buildCustomerExitPath, createCustomerReview } from './customers';
 import {
   depositStockToCompatibleRacks,
   getCompatibleRacksForSku,
-  getDisplayBalancedSlotTarget,
   getDisplayRemainingCapacity,
   getDisplayTotalUnits,
   getRackAvailableSkuUnits,
@@ -18,16 +20,19 @@ import {
   findGridPath,
   findNearestValidTile,
   getEdgeBetween,
-  getEntranceCoords,
   getFixtureAccessTiles,
   getFixtureBackTiles,
   getFixtureCenter,
   getTileZone,
+  isOwnedTile,
   resolveActorCollisionEscape,
 } from './rooms';
+import { SeededRng } from './rng';
 import type {
   Customer,
+  CustomerReview,
   Employee,
+  GridPoint,
   PlacedFixture,
   ProductId,
   SimEvent,
@@ -47,8 +52,18 @@ function moveEmployeeAlongPath(
     const prevTileX = Math.floor(emp.x);
     const prevTileZ = Math.floor(emp.z);
     const wp = emp.path[0];
+    const wpFloor = wp.floor ?? emp.floor;
     const tx = wp.x + 0.5;
     const tz = wp.z + 0.5;
+
+    if (wpFloor !== emp.floor) {
+      emp.floor = wpFloor;
+      emp.x = tx;
+      emp.z = tz;
+      emp.path.shift();
+      continue;
+    }
+
     const dx = tx - emp.x;
     const dz = tz - emp.z;
     const dist = Math.hypot(dx, dz);
@@ -61,11 +76,10 @@ function moveEmployeeAlongPath(
       emp.walkPhase += dist * 5.0;
       stepRemaining -= dist;
       emp.path.shift();
-      // Emit door cue when crossing an interior door edge
       if (Math.abs(wp.x - prevTileX) + Math.abs(wp.z - prevTileZ) === 1) {
-        const edge = getEdgeBetween(topology, prevTileX, prevTileZ, wp.x, wp.z);
+        const edge = getEdgeBetween(topology, prevTileX, prevTileZ, wp.x, wp.z, emp.floor);
         if (edge === 'door') {
-          events.push({ id: nextSeqRef.seq++, type: 'door_open', x: tx, z: tz });
+          events.push({ id: nextSeqRef.seq++, type: 'door_open', x: tx, z: tz, floor: emp.floor });
         }
       }
     } else {
@@ -84,12 +98,10 @@ export function releaseEmployeeReservationsAndCargo(
   fixtures: PlacedFixture[],
   receivingBuffer: Record<ProductId, number>
 ): void {
-  // Release any checkout lane assignment
   for (const f of fixtures) {
     if (f.assignedCashierId === emp.id) f.assignedCashierId = null;
   }
 
-  // Release reserved incoming display capacity if stocker was mid-trip
   if (emp.targetFixtureId && emp.carryingSkuId && emp.carryingQty > 0) {
     const dest = fixtures.find((f) => f.id === emp.targetFixtureId);
     const slot = dest?.slots.find((s) => s.skuId === emp.carryingSkuId);
@@ -98,7 +110,6 @@ export function releaseEmployeeReservationsAndCargo(
     }
   }
 
-  // If employee was still walking to rack to fetch, release source rack reservedOut
   if (emp.state === 'fetching_stock' && emp.sourceRackId && emp.carryingSkuId && emp.carryingQty > 0) {
     const rack = fixtures.find((f) => f.id === emp.sourceRackId);
     if (rack) {
@@ -112,7 +123,6 @@ export function releaseEmployeeReservationsAndCargo(
     emp.carryingSkuId &&
     emp.carryingQty > 0
   ) {
-    // Physically carried units return safely to compatible storage rack (or receiving buffer)
     const overflow = depositStockToCompatibleRacks(fixtures, emp.carryingSkuId, emp.carryingQty);
     if (overflow > 0) {
       receivingBuffer[emp.carryingSkuId] = (receivingBuffer[emp.carryingSkuId] ?? 0) + overflow;
@@ -136,7 +146,7 @@ interface StockingCandidate {
   sourceRack: PlacedFixture;
   units: number;
   fillRatio: number;
-  pathToRack: Array<{ x: number; z: number }>;
+  pathToRack: GridPoint[];
 }
 
 function findBestStockingTrip(
@@ -151,7 +161,8 @@ function findBestStockingTrip(
   for (const disp of fixtures) {
     const def = FIXTURES[disp.type];
     if (!def.isDisplay || disp.slots.length === 0) continue;
-    if (getTileZone(state.topology, disp.gridX, disp.gridZ) !== 'retail') continue;
+    const dispFloor = disp.floor ?? 0;
+    if (getTileZone(state.topology, disp.gridX, disp.gridZ, dispFloor) !== 'retail') continue;
 
     const totalDisplayUnits = getDisplayTotalUnits(disp);
     const totalFillRatio = totalDisplayUnits / def.capacity;
@@ -175,20 +186,28 @@ function findBestStockingTrip(
         const avail = getRackAvailableSkuUnits(rack, slot.skuId);
         if (avail <= 0) continue;
 
-        // Check reachability to rack AND from rack to display
-        const rackAccess = getFixtureAccessTiles(state.topology, fixtures, rack);
-        const dispAccess = getFixtureAccessTiles(state.topology, fixtures, disp, 'retail');
+        const rackFloor = rack.floor ?? 0;
+        const rackAccess = getFixtureAccessTiles(state.topology, fixtures, rack, undefined, rackFloor);
+        const dispAccess = getFixtureAccessTiles(state.topology, fixtures, disp, 'retail', dispFloor);
         if (rackAccess.length === 0 || dispAccess.length === 0) {
           sawUnreachableWithStock = true;
           continue;
         }
-        const pathToRack = findGridPath(state.topology, fixtures, emp.x, emp.z, rackAccess);
+        const pathToRack = findGridPath(state.topology, fixtures, emp.x, emp.z, rackAccess, {
+          startFloor: emp.floor ?? 0,
+        });
         if (!pathToRack) {
           sawUnreachableWithStock = true;
           continue;
         }
-        const rackStart = pathToRack[pathToRack.length - 1] ?? { x: Math.floor(emp.x), z: Math.floor(emp.z) };
-        const pathToDisp = findGridPath(state.topology, fixtures, rackStart.x, rackStart.z, dispAccess);
+        const rackStart = pathToRack[pathToRack.length - 1] ?? {
+          x: Math.floor(emp.x),
+          z: Math.floor(emp.z),
+          floor: emp.floor ?? 0,
+        };
+        const pathToDisp = findGridPath(state.topology, fixtures, rackStart.x, rackStart.z, dispAccess, {
+          startFloor: rackStart.floor ?? rackFloor,
+        });
         if (!pathToDisp) {
           sawUnreachableWithStock = true;
           continue;
@@ -219,21 +238,21 @@ function findUnclaimedCheckoutLane(
   customers: Customer[],
   emp: Employee,
   requireWaitingQueue: boolean
-): { lane: PlacedFixture; path: Array<{ x: number; z: number }> } | null {
+): { lane: PlacedFixture; path: GridPoint[] } | null {
+  // Cashiers strictly staff regular 'checkout' lanes (never 'self_checkout')
   const lanes = fixtures.filter(
     (f) =>
       f.type === 'checkout' &&
-      getTileZone(state.topology, f.gridX, f.gridZ) === 'retail' &&
+      getTileZone(state.topology, f.gridX, f.gridZ, f.floor ?? 0) === 'retail' &&
       (!f.assignedCashierId || f.assignedCashierId === emp.id)
   );
   if (lanes.length === 0) return null;
 
   let bestLane: PlacedFixture | null = null;
-  let bestPath: Array<{ x: number; z: number }> | null = null;
+  let bestPath: GridPoint[] | null = null;
   let bestQueue = -1;
 
   for (const lane of lanes) {
-    // Do not steal a lane currently being operated by a player manual checkout task
     if (
       state.player.activeTask &&
       state.player.activeTask.kind === 'checkout' &&
@@ -246,18 +265,19 @@ function findUnclaimedCheckoutLane(
     ).length;
     if (requireWaitingQueue && queueCount <= 0) continue;
 
-    // Prefer rear/side cashier standing tile, falling back to any access tile
+    const laneFloor = lane.floor ?? 0;
     const backTiles = getFixtureBackTiles(lane.type, lane.gridX, lane.gridZ, lane.rotation);
-    const accessTiles = getFixtureAccessTiles(state.topology, fixtures, lane, 'retail');
-    const postTiles = backTiles.filter((bt) =>
-      accessTiles.some((at) => at.x === bt.x && at.z === bt.z)
+    const accessTiles = getFixtureAccessTiles(state.topology, fixtures, lane, 'retail', laneFloor);
+    const postTiles = accessTiles.filter((at) =>
+      backTiles.some((bt) => at.x === bt.x && at.z === bt.z)
     );
     const path = findGridPath(
       state.topology,
       fixtures,
       emp.x,
       emp.z,
-      postTiles.length > 0 ? postTiles : accessTiles
+      postTiles.length > 0 ? postTiles : accessTiles,
+      { startFloor: emp.floor ?? 0 }
     );
     if (!path) continue;
 
@@ -279,6 +299,7 @@ export function stepEmployees(
   receivingBuffer: Record<ProductId, number>,
   dt: number,
   deltaMinutes: number,
+  rng: SeededRng,
   nextSeqRef: { seq: number },
   events: SimEvent[]
 ): {
@@ -287,18 +308,22 @@ export function stepEmployees(
   customersServedAdded: number;
   itemsSoldAdded: number;
   ratingDelta: number;
+  cleanlinessDelta: number;
+  newReviews: CustomerReview[];
 } {
   let revenueAddedCents = 0;
   let cogsAddedCents = 0;
   let customersServedAdded = 0;
   let itemsSoldAdded = 0;
   let ratingDelta = 0;
+  let cleanlinessDelta = 0;
+  const newReviews: CustomerReview[] = [];
 
   const moveSpeed = 2.65;
-  const entrance = getEntranceCoords(state.gridWidth, state.gridDepth);
+  const isOpen = isStoreOpenAtMinute(state.minuteOfDay, state.operatingHourUpgrades ?? 0);
 
   for (const emp of employees) {
-    // 1. IDLE role strictly performs zero tasks
+    // 1. IDLE role strictly performs zero operational tasks (can lightly tidy store)
     if (emp.assignedTask === 'idle') {
       emp.resolvedTask = 'idle';
       if (emp.carryingSkuId || emp.targetFixtureId) {
@@ -306,10 +331,11 @@ export function stepEmployees(
       }
       emp.state = 'standing';
       emp.walkPhase = 0;
+      cleanlinessDelta += 0.15 * deltaMinutes;
       continue;
     }
 
-    // 2. Continue any committed in-progress stocking or checkout work (anti-thrashing)
+    // 2. Finish committed in-progress stocking or checkout work cleanly
     if (
       emp.state === 'fetching_stock' ||
       emp.state === 'delivering_stock' ||
@@ -320,16 +346,48 @@ export function stepEmployees(
     }
 
     if (emp.state === 'working' && emp.targetCustomerId) {
-      const res = stepCommittedCheckout(emp, state, fixtures, customers, deltaMinutes, entrance, nextSeqRef, events);
+      const res = stepCommittedCheckout(
+        emp,
+        state,
+        fixtures,
+        customers,
+        deltaMinutes,
+        rng,
+        nextSeqRef,
+        events
+      );
       revenueAddedCents += res.revenueCents;
       cogsAddedCents += res.cogsCents;
       customersServedAdded += res.served;
       itemsSoldAdded += res.items;
       ratingDelta += res.ratingDelta;
+      cleanlinessDelta += res.cleanlinessDelta;
+      if (res.review) newReviews.push(res.review);
       continue;
     }
 
-    // 3. Evaluate role / Auto priority scheduler
+    // During closed hours, employees finish any waiting checkout customer in queue, or stand by
+    if (!isOpen) {
+      const hasWaitingCheckout = customers.some(
+        (c) => (c.state === 'queuing' || c.state === 'checking_out') && c.basket.length > 0
+      );
+      if (emp.assignedTask === 'cashier' && hasWaitingCheckout) {
+        emp.resolvedTask = 'cashier';
+        runCashierBranch(emp, state, fixtures, customers, moveSpeed, dt, deltaMinutes, nextSeqRef, events);
+        continue;
+      }
+      emp.resolvedTask = 'idle';
+      for (const f of fixtures) {
+        if (f.assignedCashierId === emp.id) f.assignedCashierId = null;
+      }
+      emp.targetFixtureId = null;
+      emp.state = 'standing';
+      emp.walkPhase = 0;
+      cleanlinessDelta += 0.2 * deltaMinutes;
+      continue;
+    }
+
+    // 3. Evaluate role / Auto priority scheduler during open hours
     if (emp.assignedTask === 'cashier') {
       emp.resolvedTask = 'cashier';
       runCashierBranch(emp, state, fixtures, customers, moveSpeed, dt, deltaMinutes, nextSeqRef, events);
@@ -338,15 +396,16 @@ export function stepEmployees(
 
     if (emp.assignedTask === 'stocker') {
       emp.resolvedTask = 'stocker';
-      runStockerBranch(emp, state, fixtures, receivingBuffer, false, nextSeqRef, events);
+      const started = runStockerBranch(emp, state, fixtures, receivingBuffer, false, nextSeqRef, events);
+      if (!started && emp.state === 'standing') {
+        cleanlinessDelta += 0.25 * deltaMinutes;
+      }
       continue;
     }
 
     if (emp.assignedTask === 'auto') {
-      // Priority 1: Unclaimed checkout lane with queued shoppers
       const urgentLane = findUnclaimedCheckoutLane(state, fixtures, customers, emp, true);
       if (urgentLane) {
-        // Release any previous lane if switching
         for (const f of fixtures) {
           if (f.assignedCashierId === emp.id && f.id !== urgentLane.lane.id) {
             f.assignedCashierId = null;
@@ -362,31 +421,28 @@ export function stepEmployees(
         continue;
       }
 
-      // Release idle checkout claim if Auto has no queue so stocking can proceed
       for (const f of fixtures) {
         if (f.assignedCashierId === emp.id) f.assignedCashierId = null;
       }
       emp.targetFixtureId = null;
 
-      // Priority 2: Low display (<= 35% full) with compatible storage stock
       const startedStock = runStockerBranch(emp, state, fixtures, receivingBuffer, true, nextSeqRef, events);
       if (startedStock) {
         emp.resolvedTask = 'stocker';
         continue;
       }
 
-      // Priority 3: Tidy overflow receivingBuffer into compatible racks if any
       const tidied = tidyReceivingBufferUnit(fixtures, receivingBuffer);
       if (tidied) {
         emp.resolvedTask = 'stocker';
         continue;
       }
 
-      // Priority 4: Idle cleanly out of doorways
       emp.resolvedTask = 'idle';
       if (emp.state !== 'blocked_idle') {
         emp.state = 'standing';
         emp.walkPhase = 0;
+        cleanlinessDelta += 0.25 * deltaMinutes;
       }
     }
   }
@@ -397,6 +453,8 @@ export function stepEmployees(
     customersServedAdded,
     itemsSoldAdded,
     ratingDelta,
+    cleanlinessDelta,
+    newReviews,
   };
 }
 
@@ -449,13 +507,11 @@ function runCashierBranch(
     if (!arrived) return;
   }
 
-  // Stand at post and look for first queued customer at this lane
   emp.state = 'working';
   emp.walkPhase = 0;
   const center = getFixtureCenter(lane);
   emp.facingY = Math.atan2(center.x - emp.x, center.z - emp.z);
 
-  // Do not collide with active player manual ring-up on this lane
   if (
     state.player.activeTask &&
     state.player.activeTask.kind === 'checkout' &&
@@ -503,10 +559,18 @@ function stepCommittedCheckout(
   fixtures: PlacedFixture[],
   customers: Customer[],
   deltaMinutes: number,
-  entrance: { x: number; z: number },
+  rng: SeededRng,
   nextSeqRef: { seq: number },
   events: SimEvent[]
-): { revenueCents: number; cogsCents: number; served: number; items: number; ratingDelta: number } {
+): {
+  revenueCents: number;
+  cogsCents: number;
+  served: number;
+  items: number;
+  ratingDelta: number;
+  cleanlinessDelta: number;
+  review: CustomerReview | null;
+} {
   const customer = customers.find((c) => c.id === emp.targetCustomerId);
   const lane = fixtures.find((f) => f.id === emp.targetFixtureId);
   if (!customer || !lane || customer.basket.length === 0) {
@@ -514,16 +578,15 @@ function stepCommittedCheckout(
     emp.workElapsedMinutes = 0;
     emp.workDurationMinutes = 0;
     emp.state = 'standing';
-    return { revenueCents: 0, cogsCents: 0, served: 0, items: 0, ratingDelta: 0 };
+    return { revenueCents: 0, cogsCents: 0, served: 0, items: 0, ratingDelta: 0, cleanlinessDelta: 0, review: null };
   }
 
   emp.walkPhase = 0;
   emp.workElapsedMinutes += deltaMinutes;
   if (emp.workElapsedMinutes < emp.workDurationMinutes) {
-    return { revenueCents: 0, cogsCents: 0, served: 0, items: 0, ratingDelta: 0 };
+    return { revenueCents: 0, cogsCents: 0, served: 0, items: 0, ratingDelta: 0, cleanlinessDelta: 0, review: null };
   }
 
-  // Complete sale atomically
   let revenueCents = 0;
   let cogsCents = 0;
   let items = 0;
@@ -533,16 +596,16 @@ function stepCommittedCheckout(
     items += b.qty;
   }
 
+  const review =
+    rng.next() < 0.55
+      ? createCustomerReview(customer, 'sale_cashier', state, rng, nextSeqRef)
+      : null;
+
   customer.basket = [];
   customer.satisfied = true;
   customer.checkoutFixtureId = null;
   customer.state = 'leaving';
-  const exitPath =
-    findGridPath(state.topology, fixtures, customer.x, customer.z, [entrance], {
-      retailOnly: true,
-    }) ?? [entrance];
-  exitPath.push({ x: entrance.x, z: state.gridDepth + 2 });
-  customer.path = exitPath;
+  customer.path = buildCustomerExitPath(state, fixtures, customer);
 
   const center = getFixtureCenter(lane);
   events.push({
@@ -550,6 +613,7 @@ function stepCommittedCheckout(
     type: 'sale',
     x: center.x,
     z: center.z,
+    floor: lane.floor ?? 0,
     amountCents: revenueCents,
     label: `+$${(revenueCents / 100).toFixed(2)}`,
   });
@@ -563,7 +627,15 @@ function stepCommittedCheckout(
 
   awardEmployeeXp(emp, 120 + 25 * items, events, nextSeqRef);
 
-  return { revenueCents, cogsCents, served: 1, items, ratingDelta: 0.03 };
+  return {
+    revenueCents,
+    cogsCents,
+    served: 1,
+    items,
+    ratingDelta: 0.03,
+    cleanlinessDelta: -CLEANLINESS_DECAY_PER_SALE,
+    review,
+  };
 }
 
 function runStockerBranch(
@@ -575,7 +647,6 @@ function runStockerBranch(
   nextSeqRef: { seq: number },
   events: SimEvent[]
 ): boolean {
-  // Topology-version blocked cache so unreachable rooms don't spam BFS every tick
   if (
     emp.state === 'blocked_idle' &&
     emp.blockedTopologyVersion === state.topology.topologyVersion
@@ -601,6 +672,7 @@ function runStockerBranch(
         type: 'blocked_staff',
         x: emp.x,
         z: emp.z,
+        floor: emp.floor,
         label: `${emp.name} cannot reach Storage Room — check doorways`,
       });
     } else {
@@ -611,7 +683,6 @@ function runStockerBranch(
     return false;
   }
 
-  // Reserve atomically on BOTH source rack (reservedOut) and target display slot (incomingStockerQty)
   const slot = candidate.display.slots.find((s) => s.skuId === candidate.skuId);
   if (!slot) return false;
 
@@ -652,7 +723,6 @@ function stepCommittedStocking(
       return;
     }
 
-    // Move units from rack stock into employee hands
     const availableInRack = rack.storageBins[skuId] ?? 0;
     const picked = Math.min(emp.carryingQty, availableInRack);
     const shortfall = emp.carryingQty - picked;
@@ -672,10 +742,12 @@ function stepCommittedStocking(
     }
 
     emp.carryingQty = picked;
-    const dispAccess = getFixtureAccessTiles(state.topology, fixtures, disp, 'retail');
-    const path = findGridPath(state.topology, fixtures, emp.x, emp.z, dispAccess);
+    const dispFloor = disp.floor ?? 0;
+    const dispAccess = getFixtureAccessTiles(state.topology, fixtures, disp, 'retail', dispFloor);
+    const path = findGridPath(state.topology, fixtures, emp.x, emp.z, dispAccess, {
+      startFloor: emp.floor ?? 0,
+    });
     if (!path) {
-      // Return picked stock immediately if door was blocked
       releaseEmployeeReservationsAndCargo(emp, fixtures, receivingBuffer);
       emp.state = 'blocked_idle';
       emp.blockedTopologyVersion = state.topology.topologyVersion;
@@ -734,6 +806,7 @@ function stepCommittedStocking(
           type: 'restock',
           x: center.x,
           z: center.z,
+          floor: disp.floor ?? 0,
           label: `+${added} ${PRODUCTS[skuId].shortName}`,
         });
       }
@@ -760,10 +833,10 @@ export function relocateInvalidEntitiesAfterBuild(state: StoreState): StoreState
   const customers = state.customers.map((c) => {
     const tx = Math.floor(c.x);
     const tz = Math.floor(c.z);
-    const inBounds = tx >= 0 && tz >= 0 && tx < state.gridWidth && tz < state.gridDepth;
-    if (!inBounds) return c;
-    if (getTileZone(state.topology, tx, tz) !== 'retail') {
-      const safe = findNearestValidTile(state.topology, state.fixtures, c.x, c.z, 'retail');
+    const cFloor = c.floor ?? 0;
+    if (!isOwnedTile(state.topology, tx, tz)) return c;
+    if (getTileZone(state.topology, tx, tz, cFloor) !== 'retail') {
+      const safe = findNearestValidTile(state.topology, state.fixtures, c.x, c.z, 'retail', cFloor);
       return { ...c, x: safe.x + 0.5, z: safe.z + 0.5, path: [] };
     }
     return c;
@@ -774,12 +847,14 @@ export function relocateInvalidEntitiesAfterBuild(state: StoreState): StoreState
     blockedTopologyVersion: null,
   }));
 
+  const pFloor = state.player.floor ?? 0;
   const escapedPlayerPos = resolveActorCollisionEscape(
     state.topology,
     state.fixtures,
     state.player.x,
     state.player.z,
-    PLAYER_RADIUS
+    PLAYER_RADIUS,
+    pFloor
   );
   const playerMoved =
     escapedPlayerPos.x !== state.player.x || escapedPlayerPos.z !== state.player.z;

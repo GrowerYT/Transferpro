@@ -1,6 +1,8 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   Boxes,
   CheckCircle2,
   PackagePlus,
@@ -28,6 +30,7 @@ import type {
 import type { ViewportLayout } from '../hooks/useViewportLayout';
 import type { ProjectedAnchor, SelectedFloorTarget } from '../scene/RetailSceneEngine';
 import { ProductVisualIcon } from './ProductIcons';
+import { ShelvingCompatibilityBadge } from './ShelvingCompatibilityBadge';
 
 /* -------------------------------------------------------------------------- */
 /* World-Anchored Floor Indicators (Imperative 60Hz DOM Updates, Zero Rerender) */
@@ -70,21 +73,21 @@ export const FloorAnchorsLayer = forwardRef<FloorAnchorsHandle, FloorAnchorsLaye
           targetIdsRef.current[i] = a.targetFixtureId;
 
           if (a.kind === 'task') {
-            el.style.backgroundColor = '#183a34';
-            el.style.color = '#fbf8f1';
-            el.style.borderColor = '#d4a853';
+            el.style.backgroundColor = '#183C34';
+            el.style.color = '#FDFBF6';
+            el.style.borderColor = '#C4963D';
           } else if (a.kind === 'checkout') {
-            el.style.backgroundColor = '#b45309';
-            el.style.color = '#ffffff';
-            el.style.borderColor = '#fef3c7';
+            el.style.backgroundColor = '#B45309';
+            el.style.color = '#FDFBF6';
+            el.style.borderColor = '#F3DFB4';
           } else if (a.kind === 'empty') {
-            el.style.backgroundColor = '#fbf8f1';
-            el.style.color = '#92400e';
-            el.style.borderColor = '#d97706';
+            el.style.backgroundColor = '#FDFBF6';
+            el.style.color = '#92400E';
+            el.style.borderColor = '#C4963D';
           } else {
-            el.style.backgroundColor = '#fbf8f1';
-            el.style.color = '#183a34';
-            el.style.borderColor = '#183a34';
+            el.style.backgroundColor = '#FDFBF6';
+            el.style.color = '#183C34';
+            el.style.borderColor = '#183C34';
           }
 
           const lbl = labelRefs.current[i];
@@ -149,7 +152,7 @@ export const FloorAnchorsLayer = forwardRef<FloorAnchorsHandle, FloorAnchorsLaye
                 ref={(el) => {
                   barFillRefs.current[idx] = el;
                 }}
-                className="block h-full bg-[#e6be67]"
+                className="block h-full bg-[#C4963D]"
                 style={{ width: '0%' }}
               />
             </span>
@@ -174,6 +177,7 @@ interface FloorContextPanelProps {
   onStartRestock: (fixtureId: string, skuId?: ProductId) => void;
   onStartCheckout: (fixtureId: string) => void;
   onAssignEmployeeTask: (employeeId: string, task: EmployeeTask) => void;
+  onSwitchFloor: (floor: number) => void;
   onOpenStoreStock: () => void;
   onQuickBuySku: (skuId: ProductId) => void;
 }
@@ -188,6 +192,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
   onStartRestock,
   onStartCheckout,
   onAssignEmployeeTask,
+  onSwitchFloor,
   onOpenStoreStock,
   onQuickBuySku,
 }) => {
@@ -235,10 +240,12 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
   if (!selectedFixture && !selectedEmployee) return null;
 
   const containerClasses = layout.isPortrait
-    ? 'ui-anim-sheet fixed left-2.5 right-2.5 bottom-[74px] z-20 max-h-[44vh] bg-[#fbf8f1] border border-[#d6ccbc] rounded-2xl shadow-xl flex flex-col overflow-hidden pointer-events-auto'
-    : `ui-anim-scale fixed top-[66px] right-3 z-20 ${
-        layout.isCompactHeight ? 'w-[276px] max-h-[calc(100vh-80px)]' : 'w-[300px] max-h-[calc(100vh-92px)]'
-      } bg-[#fbf8f1] border border-[#d6ccbc] rounded-2xl shadow-xl flex flex-col overflow-hidden pointer-events-auto`;
+    ? 'ui-anim-sheet fixed left-2.5 right-2.5 bottom-[74px] z-20 max-h-[44vh] bg-[#FDFBF6] border border-[#D8D0C2] rounded-xl shadow-xl flex flex-col overflow-hidden pointer-events-auto'
+    : `ui-anim-scale fixed top-[64px] right-3 z-20 ${
+        layout.isCompactHeight
+          ? 'w-[276px] max-h-[calc(100vh-132px)]'
+          : 'w-[300px] max-h-[calc(100vh-146px)]'
+      } bg-[#FDFBF6] border border-[#D8D0C2] rounded-xl shadow-xl flex flex-col overflow-hidden pointer-events-auto`;
 
   /* ---- EMPLOYEE INSPECTOR ---- */
   if (selectedEmployee) {
@@ -265,14 +272,14 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
         aria-label={`Employee ${selectedEmployee.name}`}
         className={containerClasses}
       >
-        <div className="flex items-center justify-between px-3.5 py-2 border-b border-[#e5ddd0]">
+        <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#E4DDD0]">
           <div className="flex items-center gap-2 min-w-0">
-            <UserCheck className="w-4 h-4 text-[#183a34] shrink-0" />
+            <UserCheck className="w-4 h-4 text-[#183C34] shrink-0" />
             <div className="min-w-0">
-              <h3 className="font-display font-bold text-sm text-[#1c2430] truncate">
+              <h3 className="font-display font-bold text-sm text-[#1A1F24] truncate">
                 {selectedEmployee.name}
               </h3>
-              <p className="text-[11px] text-[#556373] truncate">
+              <p className="text-[11px] text-[#596066] truncate">
                 {empStateLabel[selectedEmployee.state]}
               </p>
             </div>
@@ -281,24 +288,24 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
             type="button"
             aria-label="Close inspector"
             onClick={onClose}
-            className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-[#ede6d8] inline-flex items-center justify-center cursor-pointer"
+            className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
           >
-            <X className="w-4 h-4 text-[#475569]" />
+            <X className="w-4 h-4 text-[#596066]" />
           </button>
         </div>
 
         <div className="p-3 space-y-2.5 overflow-y-auto drawer-scroll">
           {selectedEmployee.state === 'blocked_idle' && (
-            <div className="p-2 rounded-xl bg-[#fee2e2] border border-[#ef4444]/40 text-xs text-[#991b1b] flex gap-2">
+            <div className="p-2.5 rounded-lg bg-[#FDF2F2] border-l-2 border-[#B42318] text-xs text-[#912018] flex gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>Needs an open interior door to Storage Room.</span>
             </div>
           )}
 
           {selectedEmployee.carryingSkuId && selectedEmployee.carryingQty > 0 && (
-            <div className="text-xs text-[#334155] bg-[#f3ede1] px-2.5 py-1.5 rounded-xl flex justify-between">
-              <span>Carrying</span>
-              <span className="font-mono-num font-semibold text-[#183a34]">
+            <div className="text-xs text-[#1A1F24] bg-[#ECE5D7] px-2.5 py-1.5 rounded-lg flex justify-between">
+              <span className="text-[#596066]">Carrying</span>
+              <span className="font-mono-num font-semibold text-[#183C34]">
                 {selectedEmployee.carryingQty}× {PRODUCTS[selectedEmployee.carryingSkuId]?.shortName}
               </span>
             </div>
@@ -310,22 +317,25 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
             const empXp = selectedEmployee.xp || 0;
             const levelInfo = computeEmployeeLevel(empXp);
             return (
-              <div className="p-2.5 rounded-xl bg-white border border-[#e5ddd0] space-y-1.5 text-xs">
+              <div className="p-2.5 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] space-y-1.5 text-xs">
                 <div className="flex justify-between items-center font-bold">
-                  <span className="text-[#1c2430]">Level {empLvl} Associate</span>
-                  <span className="font-mono-num text-[#183a34]">{empXp.toLocaleString()} XP</span>
+                  <span className="text-[#1A1F24]">Level {empLvl} Associate</span>
+                  <span className="font-mono-num text-[#183C34]">{empXp.toLocaleString()} XP</span>
                 </div>
                 {levelInfo.nextXp !== null ? (
                   <>
-                    <div className="h-1.5 rounded-full bg-[#e5ddd0] overflow-hidden">
-                      <div className="h-full bg-[#183a34]" style={{ width: `${levelInfo.progressPct}%` }} />
+                    <div className="h-1.5 rounded-full bg-[#E4DDD0] overflow-hidden">
+                      <div
+                        className="h-full bg-[#183C34] origin-left transition-transform duration-300"
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(1, levelInfo.progressPct / 100))})` }}
+                      />
                     </div>
-                    <div className="text-[10px] text-[#556373] font-mono-num text-right">
+                    <div className="text-[10px] text-[#596066] font-mono-num text-right">
                       {levelInfo.progressPct}% to Lv. {levelInfo.level + 1}
                     </div>
                   </>
                 ) : (
-                  <div className="text-[10px] text-[#b45309] font-mono-num text-right font-semibold">
+                  <div className="text-[10px] text-[#B45309] font-mono-num text-right font-semibold">
                     Maximum Level Reached
                   </div>
                 )}
@@ -341,14 +351,14 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => onAssignEmployeeTask(selectedEmployee.id, t.id)}
-                  className={`ui-btn min-h-[42px] px-2.5 py-1.5 rounded-xl border text-left cursor-pointer ${
+                  className={`ui-btn min-h-[42px] px-2.5 py-1.5 rounded-lg border text-left cursor-pointer ${
                     active
-                      ? 'focus-ring-light bg-[#183a34] text-[#fbf8f1] border-[#183a34] shadow-xs'
-                      : 'bg-white text-[#1c2430] border-[#d6ccbc] hover:bg-[#f3ede1]'
+                      ? 'focus-ring-light bg-[#183C34] text-[#FDFBF6] border-[#183C34]'
+                      : 'bg-[#FDFBF6] text-[#1A1F24] border-[#D8D0C2] hover:bg-[#ECE5D7]'
                   }`}
                 >
                   <div className="text-xs font-bold">{t.label}</div>
-                  <div className={`text-[10px] ${active ? 'text-[#d9e7e3]' : 'text-[#64748b]'}`}>
+                  <div className={`text-[10px] ${active ? 'text-[#D6E3DE]' : 'text-[#596066]'}`}>
                     {t.desc}
                   </div>
                 </button>
@@ -390,13 +400,13 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
       className={containerClasses}
     >
       {/* Compact Header */}
-      <div className="flex items-center justify-between px-3.5 py-2 border-b border-[#e5ddd0]">
+      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#E4DDD0]">
         <div className="flex items-baseline gap-2 min-w-0">
-          <h3 className="font-display font-bold text-sm text-[#1c2430] truncate">
+          <h3 className="font-display font-bold text-sm text-[#1A1F24] truncate">
             {def.shortName}
           </h3>
           {def.isDisplay && (
-            <span className="font-mono-num text-xs font-bold text-[#183a34] shrink-0">
+            <span className="font-mono-num text-xs font-bold text-[#183C34] shrink-0">
               {displayTotal}/{def.capacity}
             </span>
           )}
@@ -405,21 +415,21 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
           type="button"
           aria-label="Close inspector"
           onClick={onClose}
-          className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-[#ede6d8] inline-flex items-center justify-center cursor-pointer shrink-0"
+          className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer shrink-0"
         >
-          <X className="w-4 h-4 text-[#475569]" />
+          <X className="w-4 h-4 text-[#596066]" />
         </button>
       </div>
 
       <div className="p-3 space-y-2.5 overflow-y-auto drawer-scroll">
-        {/* COMPACT VISUAL DISPLAY INSPECTOR (4 SQUARE SLOT TILES) */}
+        {/* COMPACT VISUAL DISPLAY INSPECTOR (4 SQUARE SLOT TILES WITH LIVE FILL BARS) */}
         {def.isDisplay && (
           <>
-            <div className="h-1.5 rounded-full bg-[#e6dfd1] overflow-hidden">
+            <div className="h-1 rounded-full bg-[#E4DDD0] overflow-hidden">
               <div
-                className="h-full bg-[#183a34] transition-all"
+                className="h-full bg-[#183C34] origin-left transition-transform duration-200"
                 style={{
-                  width: `${Math.min(100, Math.round((displayTotal / def.capacity) * 100))}%`,
+                  transform: `scaleX(${Math.max(0, Math.min(1, displayTotal / Math.max(1, def.capacity)))})`,
                 }}
               />
             </div>
@@ -435,6 +445,14 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                   const prod = PRODUCTS[slot.skuId];
                   if (!prod) return null;
                   const isHighlighted = highlightedSlotIdx === idx;
+                  const perSlotCap = Math.max(1, Math.ceil(def.capacity / Math.max(1, def.maxSlots)));
+                  const fillRatio = Math.max(0, Math.min(1, slot.qty / perSlotCap));
+                  const fillColor =
+                    slot.qty === 0
+                      ? '#B42318'
+                      : fillRatio <= 0.35
+                      ? '#C4963D'
+                      : '#1E6B52';
                   return (
                     <button
                       key={`${slot.skuId}-${idx}`}
@@ -454,19 +472,19 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                       }}
                       style={{
                         backgroundColor: isHighlighted
-                          ? '#ffffff'
-                          : `${prod.secondaryHex}28`,
+                          ? '#FDFBF6'
+                          : `${prod.secondaryHex}22`,
                       }}
-                      className={`ui-card-interactive relative aspect-square rounded-xl border p-1 flex flex-col items-center justify-between cursor-pointer ${
+                      className={`ui-card-interactive relative aspect-square rounded-lg border p-1 pb-2 flex flex-col items-center justify-between overflow-hidden cursor-pointer ${
                         isHighlighted
-                          ? 'border-[#183a34] ring-2 ring-[#183a34]/30 shadow-sm'
-                          : 'border-[#d6ccbc] hover:border-[#183a34]/60'
+                          ? 'border-[#C4963D] ring-2 ring-[#C4963D]/35'
+                          : 'border-[#D8D0C2] hover:border-[#183C34]/60'
                       }`}
                     >
                       {isHighlighted && (
                         <span
                           aria-hidden="true"
-                          className="absolute top-1 right-1 text-[#b91c1c]"
+                          className="absolute top-0.5 right-0.5 text-[#B42318]"
                         >
                           <X className="w-3 h-3" strokeWidth={2.5} />
                         </span>
@@ -476,15 +494,28 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                           archetypeId={prod.packagingArchetypeId}
                           accentHex={prod.accentHex}
                           secondaryHex={prod.secondaryHex}
-                          size={30}
+                          size={28}
                         />
                       </div>
                       <span
                         className={`font-mono-num text-[11px] font-bold leading-none ${
-                          slot.qty === 0 ? 'text-[#b45309]' : 'text-[#1c2430]'
+                          slot.qty === 0 ? 'text-[#B42318]' : fillRatio <= 0.35 ? 'text-[#B45309]' : 'text-[#1A1F24]'
                         }`}
                       >
                         {slot.qty}
+                      </span>
+                      {/* Live horizontal stock-fill micro-bar */}
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 bottom-0 h-[3px] bg-[#E4DDD0]/80"
+                      >
+                        <span
+                          className="block h-full origin-left transition-transform duration-200"
+                          style={{
+                            transform: `scaleX(${fillRatio})`,
+                            backgroundColor: fillColor,
+                          }}
+                        />
                       </span>
                     </button>
                   );
@@ -501,13 +532,13 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                       setHighlightedSlotIdx(null);
                       setActiveEmptyTileIdx(isTarget ? null : idx);
                     }}
-                    className={`ui-btn aspect-square rounded-xl border border-dashed flex items-center justify-center cursor-pointer ${
+                    className={`ui-btn aspect-square rounded-lg border border-dashed flex items-center justify-center cursor-pointer ${
                       isTarget
-                        ? 'border-[#183a34] bg-[#183a34]/10 text-[#183a34]'
-                        : 'border-[#cbd5e1] bg-white/85 hover:border-[#183a34]/60 text-[#64748b]'
+                        ? 'border-[#C4963D] bg-[#C4963D]/10 text-[#183C34]'
+                        : 'border-[#CBC2B2] bg-[#F6F2EA]/70 hover:border-[#183C34]/60 text-[#6F6A61]'
                     }`}
                   >
-                    <Plus className="w-5 h-5" />
+                    <Plus className="w-4 h-4" />
                   </button>
                 );
               })}
@@ -517,14 +548,14 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
             {highlightedSlot && highlightedProd && (
               <div
                 data-testid="shelf-slot-selected-bar"
-                className="ui-anim-scale p-2.5 rounded-xl bg-white border border-[#183a34]/35 flex flex-col gap-2"
+                className="ui-anim-scale p-2.5 rounded-lg bg-[#F6F2EA] border border-[#D8D0C2] flex flex-col gap-2"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#1c2430] truncate">
+                    <div className="text-xs font-bold text-[#1A1F24] truncate">
                       {highlightedProd.shortName}
                     </div>
-                    <div className="font-mono-num text-[10px] text-[#556373]">
+                    <div className="font-mono-num text-[10px] text-[#596066]">
                       {formatMoney(
                         state.pricesBySkuCents[highlightedSlot.skuId] ??
                           highlightedProd.defaultRetailPriceCents
@@ -540,7 +571,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                       Boolean(state.player.activeTask)
                     }
                     onClick={() => onStartRestock(selectedFixture.id, highlightedSlot.skuId)}
-                    className="ui-btn focus-ring-light min-h-[34px] px-2.5 rounded-lg bg-[#183a34] hover:bg-[#132f2a] disabled:opacity-40 text-[#fbf8f1] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="ui-btn focus-ring-light min-h-[34px] px-2.5 rounded-lg bg-[#183C34] hover:bg-[#122E28] disabled:opacity-40 text-[#FDFBF6] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <PackagePlus className="w-3.5 h-3.5" />
                     Restock
@@ -550,7 +581,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onQuickBuySku(highlightedSlot.skuId)}
-                    className="ui-btn min-h-[36px] w-full rounded-lg bg-[#b45309] hover:bg-[#92400e] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="ui-btn min-h-[34px] w-full rounded-lg bg-[#B45309] hover:bg-[#92400E] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Truck className="w-3.5 h-3.5" />
                     Quick Buy 1 Case ({highlightedProd.caseSize}u · {formatMoney(highlightedProd.caseSize * highlightedProd.wholesaleCostCents)})
@@ -565,7 +596,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                 type="button"
                 disabled={!anySlotRestockable || Boolean(state.player.activeTask)}
                 onClick={() => onStartRestock(selectedFixture.id)}
-                className="ui-btn focus-ring-light w-full min-h-[38px] px-3 rounded-xl bg-[#183a34] hover:bg-[#132f2a] disabled:opacity-40 text-[#fbf8f1] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="ui-btn focus-ring-light w-full min-h-[38px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] disabled:opacity-40 text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <PackagePlus className="w-3.5 h-3.5" />
                 Restock Shelf
@@ -576,16 +607,16 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
             {activeEmptyTileIdx !== null && (
               <div
                 data-testid="shelf-storage-picker"
-                className="ui-anim-scale p-2 rounded-xl bg-white border border-[#d6ccbc] space-y-2"
+                className="ui-anim-scale p-2.5 rounded-lg bg-[#F6F2EA] border border-[#D8D0C2] space-y-2"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-[#1c2430]">
+                  <span className="text-[11px] font-bold text-[#1A1F24]">
                     Storage Inventory
                   </span>
                   <button
                     type="button"
                     onClick={() => setActiveEmptyTileIdx(null)}
-                    className="text-[11px] font-semibold text-[#556373] hover:text-[#1c2430] cursor-pointer"
+                    className="text-[11px] font-semibold text-[#596066] hover:text-[#1A1F24] cursor-pointer"
                   >
                     Close
                   </button>
@@ -593,13 +624,13 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
 
                 {assignableStorageSkus.length === 0 ? (
                   <div className="py-2 text-center space-y-2">
-                    <div className="text-[11px] text-[#556373]">
+                    <div className="text-[11px] text-[#596066]">
                       No assignable products in Storage.
                     </div>
                     <button
                       type="button"
                       onClick={onOpenStoreStock}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#183a34] text-[#fbf8f1] text-xs font-semibold cursor-pointer"
+                      className="min-h-[34px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold cursor-pointer"
                     >
                       Make Order
                     </button>
@@ -618,20 +649,20 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                             onAssignDisplaySku(selectedFixture.id, p.id);
                             setActiveEmptyTileIdx(null);
                           }}
-                          style={{ backgroundColor: `${p.secondaryHex}22` }}
-                          className="ui-card-interactive p-1.5 rounded-xl border border-[#e5ddd0] hover:border-[#183a34] flex flex-col items-center gap-1 text-center cursor-pointer"
+                          style={{ backgroundColor: `${p.secondaryHex}20` }}
+                          className="ui-card-interactive p-1.5 rounded-lg border border-[#E4DDD0] hover:border-[#183C34] flex flex-col items-center gap-1 text-center cursor-pointer"
                         >
                           <ProductVisualIcon
                             archetypeId={p.packagingArchetypeId}
                             accentHex={p.accentHex}
                             secondaryHex={p.secondaryHex}
-                            size={30}
+                            size={28}
                           />
-                          <div className="w-full text-[10px] font-bold text-[#1c2430] truncate leading-tight">
+                          <div className="w-full text-[10px] font-bold text-[#1A1F24] truncate leading-tight">
                             {p.shortName}
                           </div>
                           <ShelvingCompatibilityBadge product={p} size="sm" showLabel={false} />
-                          <div className="font-mono-num text-[9px] text-[#556373] leading-none">
+                          <div className="font-mono-num text-[9px] text-[#596066] leading-none">
                             {spotCount > 0 ? `${spotCount} set` : 'New'} · {avail} u
                           </div>
                         </button>
@@ -647,47 +678,47 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
         {/* STORAGE RACK */}
         {def.isStorage && (
           <>
-            <div className="grid grid-cols-3 gap-1.5 text-center font-mono-num">
-              <div className="p-2 rounded-xl bg-white border border-[#e5ddd0]">
-                <div className="text-[10px] font-sans text-[#64748b]">Used</div>
-                <div className="text-sm font-bold text-[#1c2430]">
+            <div className="grid grid-cols-3 text-center font-mono-num border-y border-[#E4DDD0] py-2 divide-x divide-[#E4DDD0]">
+              <div className="px-1.5">
+                <div className="text-[10px] font-sans text-[#596066]">Used</div>
+                <div className="text-sm font-bold text-[#1A1F24]">
                   {getRackUsedUnits(selectedFixture)}
                 </div>
               </div>
-              <div className="p-2 rounded-xl bg-white border border-[#e5ddd0]">
-                <div className="text-[10px] font-sans text-[#64748b]">In Transit</div>
-                <div className="text-sm font-bold text-[#b45309]">
+              <div className="px-1.5">
+                <div className="text-[10px] font-sans text-[#596066]">In Transit</div>
+                <div className="text-sm font-bold text-[#B45309]">
                   {selectedFixture.reservedIncomingUnits}
                 </div>
               </div>
-              <div className="p-2 rounded-xl bg-white border border-[#e5ddd0]">
-                <div className="text-[10px] font-sans text-[#64748b]">Free / 80</div>
-                <div className="text-sm font-bold text-[#134b3e]">
+              <div className="px-1.5">
+                <div className="text-[10px] font-sans text-[#596066]">Free / 80</div>
+                <div className="text-sm font-bold text-[#1E6B52]">
                   {getRackFreeCapacity(selectedFixture)}
                 </div>
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-[#556373] flex items-center gap-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[#596066] flex items-center gap-1.5">
                 <Boxes className="w-3.5 h-3.5" />
                 Stored Stock ({def.storageRackClass})
               </div>
               {Object.keys(selectedFixture.storageBins).length === 0 ? (
-                <div className="p-3 rounded-xl bg-[#f3ede1] text-xs text-[#64748b]">
-                  Rack is empty. Order stock in Store → Make Order.
+                <div className="p-3 rounded-lg bg-[#ECE5D7]/60 text-xs text-[#596066]">
+                  Rack is empty. Order stock in Store → Stock.
                 </div>
               ) : (
-                <div className="divide-y divide-[#eee7da] rounded-xl bg-white border border-[#e5ddd0] px-2.5">
+                <div className="divide-y divide-[#E4DDD0] rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] px-2.5">
                   {Object.entries(selectedFixture.storageBins).map(([skuId, qty]) => {
                     const avail = getRackAvailableSkuUnits(selectedFixture, skuId);
                     const reservedOut = qty - avail;
                     return (
                       <div key={skuId} className="py-2 flex items-center justify-between gap-2 text-xs">
-                        <span className="font-medium text-[#1c2430] truncate">
+                        <span className="font-medium text-[#1A1F24] truncate">
                           {PRODUCTS[skuId]?.name ?? skuId}
                         </span>
-                        <span className="font-mono-num font-semibold text-[#183a34] shrink-0">
+                        <span className="font-mono-num font-semibold text-[#183C34] shrink-0">
                           {qty}
                           {reservedOut > 0 ? ` (${reservedOut} out)` : ''}
                         </span>
@@ -700,31 +731,40 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
           </>
         )}
 
-        {/* CHECKOUT LANE */}
+        {/* CHECKOUT LANE & SELF-CHECKOUT KIOSK */}
         {def.isCheckout && (
           <>
-            <div className="flex items-center justify-between text-xs bg-white border border-[#e5ddd0] rounded-xl px-3 py-2">
-              <span className="text-[#556373] flex items-center gap-1.5">
-                <ShoppingCart className="w-3.5 h-3.5 text-[#183a34]" />
+            <div className="flex items-center justify-between text-xs bg-[#F6F2EA] border border-[#E4DDD0] rounded-lg px-3 py-2">
+              <span className="text-[#596066] flex items-center gap-1.5">
+                <ShoppingCart className="w-3.5 h-3.5 text-[#183C34]" />
                 Queue
               </span>
-              <span className="font-mono-num font-bold text-[#1c2430]">
+              <span className="font-mono-num font-bold text-[#1A1F24]">
                 {queuedAtLane.length} shopper{queuedAtLane.length === 1 ? '' : 's'}
               </span>
             </div>
 
-            {frontCustomer ? (
-              <div className="p-2.5 rounded-xl bg-white border border-[#e5ddd0] space-y-2">
-                <div className="text-xs font-bold text-[#1c2430]">
+            {def.isSelfCheckout ? (
+              <div className="p-3 rounded-lg bg-[#ECE5D7]/60 text-xs text-[#1A1F24] space-y-1">
+                <div className="font-bold text-[#183C34]">Autonomous Self-Scan</div>
+                <div className="text-[#596066]">
+                  {frontCustomer
+                    ? 'A shopper is scanning their basket automatically.'
+                    : 'Shoppers scan and pay here without a cashier.'}
+                </div>
+              </div>
+            ) : frontCustomer ? (
+              <div className="p-2.5 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] space-y-2">
+                <div className="text-xs font-bold text-[#1A1F24]">
                   Next Basket ({frontCustomer.basket.reduce((s, b) => s + b.qty, 0)} items)
                 </div>
                 <div className="space-y-1 text-xs">
                   {frontCustomer.basket.map((b, idx) => (
                     <div key={`${b.skuId}-${idx}`} className="flex justify-between">
-                      <span className="text-[#475569] truncate">
+                      <span className="text-[#596066] truncate">
                         {b.qty}× {PRODUCTS[b.skuId]?.shortName ?? b.skuId}
                       </span>
-                      <span className="font-mono-num font-medium">
+                      <span className="font-mono-num font-medium text-[#1A1F24]">
                         {formatMoney(b.unitPriceCents * b.qty)}
                       </span>
                     </div>
@@ -734,23 +774,62 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                   type="button"
                   disabled={Boolean(state.player.activeTask) || frontCustomer.state === 'checking_out'}
                   onClick={() => onStartCheckout(selectedFixture.id)}
-                  className="ui-btn focus-ring-light w-full min-h-[42px] rounded-xl bg-[#b45309] hover:bg-[#92400e] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="ui-btn focus-ring-light w-full min-h-[40px] rounded-lg bg-[#B45309] hover:bg-[#92400E] disabled:opacity-45 text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {frontCustomer.state === 'checking_out' ? 'Ringing Up...' : 'Ring Up Shopper'}
                 </button>
               </div>
             ) : (
-              <div className="p-3 rounded-xl bg-[#f3ede1] text-xs text-[#64748b]">
+              <div className="p-3 rounded-lg bg-[#ECE5D7]/60 text-xs text-[#596066]">
                 No shoppers waiting at this lane right now.
               </div>
             )}
           </>
         )}
 
+        {/* STAIRCASE MULTI-FLOOR TRAVERSAL */}
+        {def.isStairs && (() => {
+          const baseFloor = selectedFixture.floor ?? 0;
+          const upperFloor = baseFloor + 1;
+          const playerFloor = state.player.floor ?? 0;
+          const canGoUp = upperFloor < (state.topology.unlockedFloors ?? 1) && playerFloor !== upperFloor;
+          const canGoDown = playerFloor !== baseFloor;
+          return (
+            <div className="space-y-2">
+              <div className="p-2.5 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] text-xs text-[#596066]">
+                Connects <span className="font-bold text-[#1A1F24]">{baseFloor + 1}F</span> and{' '}
+                <span className="font-bold text-[#1A1F24]">{upperFloor + 1}F</span>.
+              </div>
+              {canGoUp && (
+                <button
+                  type="button"
+                  data-testid="stairs-go-up"
+                  onClick={() => onSwitchFloor(upperFloor)}
+                  className="ui-btn focus-ring-light w-full min-h-[40px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                  Go Up to {upperFloor + 1}F
+                </button>
+              )}
+              {canGoDown && (
+                <button
+                  type="button"
+                  data-testid="stairs-go-down"
+                  onClick={() => onSwitchFloor(baseFloor)}
+                  className="ui-btn focus-ring-light w-full min-h-[40px] rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowDown className="w-4 h-4" />
+                  Go Down to {baseFloor + 1}F
+                </button>
+              )}
+            </div>
+          );
+        })()}
+
         {/* DECOR PLANT */}
         {selectedFixture.type === 'plant' && (
-          <div className="p-3 rounded-xl bg-[#f3ede1] text-xs text-[#475569]">
+          <div className="p-3 rounded-lg bg-[#ECE5D7]/60 text-xs text-[#596066]">
             Decorative planter. Reposition or sell in Build Mode.
           </div>
         )}

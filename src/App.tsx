@@ -1,18 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, PackagePlus, X } from 'lucide-react';
+import { ArrowUpDown, CheckCircle2, Eye, EyeOff, PackagePlus, X } from 'lucide-react';
 import { BuildModeView } from './components/BuildModeView';
 import {
   FloorAnchorsLayer,
   FloorContextPanel,
   type FloorAnchorsHandle,
 } from './components/FloorContextPanel';
-import { CorruptSaveModal, DayReportModal, PauseModal } from './components/Modals';
+import { CorruptSaveModal, PauseModal } from './components/Modals';
 import { StoreManagementView, type StoreSectionId } from './components/StoreManagementView';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TopBarAndNav } from './components/TopBarAndNav';
 import { TouchJoystick } from './components/TouchJoystick';
 import { retailAudio } from './game/audio';
-import { FIXED_SIM_STEP_SEC, FIXTURES, PRODUCTS } from './game/catalog';
+import { FIXED_SIM_STEP_SEC, FIXTURES, PRODUCTS, STORE_TIERS } from './game/catalog';
 import {
   clearLocalSaveV2,
   loadOrMigrateFromLocalStorage,
@@ -32,6 +32,7 @@ import {
   cancelSupplierOrder,
   checkoutBuildCart,
   claimRecoveryGrant,
+  cleanStoreFloor,
   clearDisplaySkuSlot,
   createInitialState,
   createSupplierOrder,
@@ -43,15 +44,21 @@ import {
   moveFixtureToInventory,
   movePlayer,
   placeFixtureFromInventory,
+  purchaseLandChunk,
+  quickForwardToOpening,
   relocateInvalidEntitiesAfterBuild,
   resetProductPrice,
   rotateInstalledFixture,
   sellInstalledFixture,
   setRoomZone,
-  startNextDay,
+  startMarketingCampaign,
   startPlayerCheckout,
   startPlayerRestock,
   stepProductPriceNickel,
+  switchActiveFloor,
+  unlockProductPack,
+  unlockStoreFloor,
+  upgradeOperatingHours,
   type BuildCart,
   type FoundationEdgeChange,
 } from './game/simulation';
@@ -61,7 +68,9 @@ import type {
   FixtureType,
   GameModeState,
   GraphicsQuality,
+  MarketingCampaignId,
   ProductId,
+  ProductUnlockPackId,
   RoomInfo,
   RoomZone,
   RotationQuarter,
@@ -122,6 +131,8 @@ export function App() {
     autoStartParam && !bootLoad.corruptDetected ? 'playing' : 'title'
   );
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('floor');
+  const [buildGhostView, setBuildGhostView] = useState(false);
+  const [ghostWallsVisible, setGhostWallsVisible] = useState(false);
   const [storeInitialSection, setStoreInitialSection] = useState<StoreSectionId>('overview');
   const [selectedTarget, setSelectedTarget] = useState<SelectedFloorTarget>(null);
 
@@ -129,6 +140,8 @@ export function App() {
     loadUserSettings({
       graphicsQuality: detectedGfx.quality,
       graphicsOverridden: false,
+      wallsVisible: true,
+      dockCollapsed: false,
       audio: {
         muted: false,
         master: 80,
@@ -191,9 +204,10 @@ export function App() {
     [persistNow]
   );
 
-  // Apply audio settings & workspace ambience ducking
+  // Apply audio & wall visibility settings & workspace ambience ducking
   useEffect(() => {
     retailAudio.applySettings(settings.audio);
+    engineRef.current?.setWallsVisible(settings.wallsVisible);
     saveUserSettings(settings);
   }, [settings]);
 
@@ -201,6 +215,10 @@ export function App() {
     retailAudio.setWorkspaceMode(workspaceMode);
     workspaceModeRef.current = workspaceMode;
     engineRef.current?.setWorkspaceMode(workspaceMode);
+    if (workspaceMode !== 'build') {
+      setBuildGhostView(false);
+      setGhostWallsVisible(false);
+    }
   }, [workspaceMode]);
 
   useEffect(() => {
@@ -263,8 +281,11 @@ export function App() {
         else if (ev.type === 'day_end') {
           retailAudio.playDayComplete();
           persistNow(stateRef.current, true);
+          if (ev.label) showToast(ev.label);
         } else if (ev.type === 'grant' && ev.label) {
           showToast(ev.label, 'warn');
+        } else if ((ev.type === 'marketing' || ev.type === 'upgrade' || ev.type === 'clean') && ev.label) {
+          showToast(ev.label);
         }
       }
     },
@@ -288,11 +309,13 @@ export function App() {
         onProjectAnchors: (anchors) => {
           anchorsRef.current?.updateAnchors(anchors);
         },
-      }
+      },
+      detectedGfx.isSoftwareGl
     );
 
     engine.setGameMode(gameModeRef.current);
     engine.setWorkspaceMode(workspaceModeRef.current);
+    engine.setWallsVisible(settings.wallsVisible);
     engine.setSimTickHook((rawDt, moveWorldX, moveWorldZ) => {
       if (gameModeRef.current !== 'playing') return;
       if (workspaceModeRef.current === 'build') return;
@@ -300,7 +323,7 @@ export function App() {
       let curr = stateRef.current;
       let moved = false;
 
-      if (workspaceModeRef.current === 'floor' && !curr.pendingDayReport) {
+      if (workspaceModeRef.current === 'floor') {
         const prevX = curr.player.x;
         const prevZ = curr.player.z;
         const afterMove = movePlayer(curr, moveWorldX, moveWorldZ, rawDt);
@@ -314,7 +337,8 @@ export function App() {
             const zone = getTileZone(
               curr.topology,
               Math.floor(curr.player.x),
-              Math.floor(curr.player.z)
+              Math.floor(curr.player.z),
+              curr.player.floor ?? 0
             );
             retailAudio.playFootstep(zone);
           }
@@ -342,7 +366,7 @@ export function App() {
 
       if (simRes.stepsExecuted > 0 || moved) {
         const nearbyId =
-          workspaceModeRef.current === 'floor' && !simRes.state.pendingDayReport
+          workspaceModeRef.current === 'floor'
             ? getNearbyFixture(simRes.state)?.id ?? null
             : null;
         const taskId = simRes.state.player.activeTask?.id ?? null;
@@ -353,8 +377,7 @@ export function App() {
         if (
           uiContextChanged ||
           (simRes.stepsExecuted > 0 && now - lastUiSyncRef.current >= 160) ||
-          simRes.events.length > 0 ||
-          simRes.state.pendingDayReport
+          simRes.events.length > 0
         ) {
           lastUiSyncRef.current = now;
           lastNearbyFixtureIdRef.current = nearbyId;
@@ -423,7 +446,6 @@ export function App() {
   const triggerProximityAction = useCallback(() => {
     if (gameModeRef.current !== 'playing' || workspaceModeRef.current !== 'floor') return;
     const curr = stateRef.current;
-    if (curr.pendingDayReport) return;
     if (curr.player.activeTask) {
       commitState(cancelPlayerActiveTask(curr));
       showToast('Task cancelled.');
@@ -433,7 +455,18 @@ export function App() {
     const nearby = getNearbyFixture(curr);
     if (!nearby) return;
     const def = FIXTURES[nearby.type];
-    if (def.isCheckout) {
+    if (def.isStairs) {
+      const baseFloor = nearby.floor ?? 0;
+      const pFloor = curr.player.floor ?? 0;
+      const targetFloor = pFloor === baseFloor ? baseFloor + 1 : baseFloor;
+      if (targetFloor < (curr.topology.unlockedFloors ?? 1)) {
+        const next = switchActiveFloor(curr, targetFloor, { movePlayerToFloor: true });
+        commitState(next);
+        setSelectedTarget(null);
+        retailAudio.playTap();
+        showToast(`Moved to Floor ${targetFloor + 1}F.`);
+      }
+    } else if (def.isCheckout && !def.isSelfCheckout) {
       const res = startPlayerCheckout(curr, nearby.id);
       if (res.ok) {
         commitState(res.state);
@@ -486,6 +519,12 @@ export function App() {
       } else if (e.code === 'KeyT' && workspaceModeRef.current !== 'build') {
         const curr = stateRef.current;
         commitState({ ...curr, speed: curr.speed === 1 ? 2 : 1 });
+      } else if (e.code === 'KeyH' && workspaceModeRef.current === 'floor') {
+        setSettings((prev) => ({
+          ...prev,
+          dockCollapsed: !prev.dockCollapsed,
+        }));
+        retailAudio.playTap();
       } else if (
         (e.code === 'KeyE' || e.code === 'Space') &&
         workspaceModeRef.current === 'floor'
@@ -715,10 +754,92 @@ export function App() {
     if (res.ok) {
       commitState(res.state, { save: true });
       retailAudio.playDayComplete();
-      showToast(`Store expanded to ${res.state.gridWidth}×${res.state.gridDepth}!`);
+      showToast(`Store upgraded to ${STORE_TIERS[res.state.storeLevel].name}!`);
     } else if (res.error) {
       showToast(res.error, 'error');
     }
+  };
+
+  const handleQuickForward = () => {
+    const res = quickForwardToOpening(stateRef.current);
+    commitState(res.state, { save: true });
+    if (res.events.length > 0) {
+      engineRef.current?.emitEvents(res.events);
+      handleSimEvents(res.events);
+    }
+    retailAudio.playTap();
+    showToast('Fast-forwarded to store opening.');
+  };
+
+  const handleSwitchFloor = (targetFloor: number) => {
+    const next = switchActiveFloor(stateRef.current, targetFloor, {
+      movePlayerToFloor: workspaceModeRef.current === 'floor',
+    });
+    setSelectedTarget(null);
+    commitState(next);
+    retailAudio.playTap();
+  };
+
+  const handlePurchaseLandChunk = (cx: number, cz: number) => {
+    const res = purchaseLandChunk(stateRef.current, cx, cz);
+    if (res.ok) {
+      commitState(res.state, { save: true });
+      retailAudio.playPlaceThump();
+      showToast(`Acquired 5×5 land plot (${cx}, ${cz})!`);
+    } else if (res.error) {
+      showToast(res.error, 'error');
+    }
+  };
+
+  const handleUnlockStoreFloor = () => {
+    const res = unlockStoreFloor(stateRef.current);
+    if (res.ok) {
+      commitState(res.state, { save: true });
+      retailAudio.playDayComplete();
+      showToast(`Unlocked Floor ${(res.floor ?? 1) + 1}F! Place a Staircase in Build Mode.`);
+    } else if (res.error) {
+      showToast(res.error, 'error');
+    }
+  };
+
+  const handleUpgradeOperatingHours = () => {
+    const res = upgradeOperatingHours(stateRef.current);
+    if (res.ok) {
+      commitState(res.state, { save: true });
+      retailAudio.playDayComplete();
+      showToast('Operating hours extended by +1 hour.');
+    } else if (res.error) {
+      showToast(res.error, 'error');
+    }
+  };
+
+  const handleUnlockProductPack = (packId: ProductUnlockPackId) => {
+    const res = unlockProductPack(stateRef.current, packId);
+    if (res.ok) {
+      commitState(res.state, { save: true });
+      retailAudio.playSaleChime();
+      showToast('New Product Range unlocked for wholesale orders!');
+    } else if (res.error) {
+      showToast(res.error, 'error');
+    }
+  };
+
+  const handleStartMarketingCampaign = (campaignId: MarketingCampaignId) => {
+    const res = startMarketingCampaign(stateRef.current, campaignId);
+    if (res.ok) {
+      commitState(res.state, { save: true });
+      retailAudio.playDayComplete();
+      showToast(`Campaign launched: ${res.state.activeCampaign?.name ?? 'Marketing'}.`);
+    } else if (res.error) {
+      showToast(res.error, 'error');
+    }
+  };
+
+  const handleCleanStore = () => {
+    const next = cleanStoreFloor(stateRef.current);
+    commitState(next);
+    retailAudio.playRestockPop();
+    showToast('Store floors cleaned to 100%!');
   };
 
   const handleClaimGrant = () => {
@@ -765,9 +886,50 @@ export function App() {
     return getNearbyFixture(storeState);
   }, [gameMode, workspaceMode, storeState]);
 
+  const handleToggleLiveWalls = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      wallsVisible: !prev.wallsVisible,
+    }));
+    retailAudio.playTap();
+  }, []);
+
+  const handleToggleDock = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      dockCollapsed: !prev.dockCollapsed,
+    }));
+    retailAudio.playTap();
+  }, []);
+
+  const handleSetBuildGhostView = useCallback((enabled: boolean) => {
+    setBuildGhostView(enabled);
+    if (enabled) {
+      setGhostWallsVisible(false);
+    }
+    engineRef.current?.setGhostViewMode(enabled);
+    retailAudio.playTap();
+  }, []);
+
+  const handleToggleGhostWalls = useCallback(() => {
+    setGhostWallsVisible((prev) => {
+      const next = !prev;
+      engineRef.current?.setGhostWallsVisible(next);
+      return next;
+    });
+    retailAudio.playTap();
+  }, []);
+
+  const handleResetGhostCamera = useCallback(() => {
+    engineRef.current?.resetGhostCamera();
+    retailAudio.playTap();
+  }, []);
+
   const activeTask = storeState.player.activeTask;
   const fullscreenSupported =
     typeof document !== 'undefined' && Boolean(document.fullscreenEnabled);
+  const show3dCanvas =
+    workspaceMode === 'floor' || (workspaceMode === 'build' && buildGhostView);
 
   return (
     <div
@@ -780,7 +942,7 @@ export function App() {
       <div
         ref={mountRef}
         data-testid="floor-3d-canvas"
-        className={`fixed inset-0 z-0 ${workspaceMode === 'floor' ? 'visible' : 'invisible'}`}
+        className={`fixed inset-0 z-0 ${show3dCanvas ? 'visible' : 'invisible'}`}
       />
 
       {/* World-Anchored 60Hz Floor Indicators */}
@@ -814,10 +976,14 @@ export function App() {
           lastSavedTimeLabel={formatSavedTime(lastSavedIso)}
           isFullscreen={isFullscreen}
           fullscreenSupported={fullscreenSupported}
+          dockCollapsed={Boolean(settings.dockCollapsed)}
+          onToggleDock={handleToggleDock}
           onSelectWorkspace={switchWorkspaceMode}
           onToggleSpeed={() =>
             commitState({ ...stateRef.current, speed: stateRef.current.speed === 1 ? 2 : 1 })
           }
+          onQuickForward={handleQuickForward}
+          onSwitchFloor={handleSwitchFloor}
           onToggleMute={() =>
             setSettings((prev) => ({
               ...prev,
@@ -837,6 +1003,7 @@ export function App() {
               graphicsOverridden: true,
             }))
           }
+          onToggleWalls={handleToggleLiveWalls}
           onToggleFullscreen={handleToggleFullscreen}
           onSaveNow={() => persistNow(stateRef.current, false)}
           onReloadSaved={handleReloadSaved}
@@ -849,9 +1016,38 @@ export function App() {
         />
       )}
 
-      {/* FLOOR MODE CONTROLS: Joystick, Contextual Action & Object Inspector */}
+      {/* FLOOR MODE CONTROLS: Walls Toggle, Joystick, Contextual Action & Object Inspector */}
       {gameMode === 'playing' && workspaceMode === 'floor' && (
         <>
+          <div
+            className={`fixed left-3 z-20 pointer-events-none ${
+              layout.isCompactHeight ? 'top-[58px]' : 'top-[64px]'
+            }`}
+          >
+            <button
+              type="button"
+              data-testid="live-walls-toggle"
+              aria-pressed={!settings.wallsVisible}
+              onClick={handleToggleLiveWalls}
+              title={
+                settings.wallsVisible
+                  ? 'Hide exterior and interior walls'
+                  : 'Show exterior and interior walls'
+              }
+              className={`ui-btn focus-ring-light pointer-events-auto min-h-[36px] px-3 rounded-lg border shadow-sm text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                settings.wallsVisible
+                  ? 'bg-[#FDFBF6] hover:bg-[#ECE5D7] text-[#1A1F24] border-[#D8D0C2]'
+                  : 'bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] border-[#C4963D]/80'
+              }`}
+            >
+              {settings.wallsVisible ? (
+                <Eye className="w-3.5 h-3.5 text-[#183C34]" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-[#C4963D]" />
+              )}
+              <span>{settings.wallsVisible ? 'Walls On' : 'Walls Off'}</span>
+            </button>
+          </div>
           <FloorContextPanel
             state={storeState}
             selectedTarget={selectedTarget}
@@ -862,6 +1058,7 @@ export function App() {
             onStartRestock={handleStartRestock}
             onStartCheckout={handleStartCheckout}
             onAssignEmployeeTask={handleAssignEmployeeTask}
+            onSwitchFloor={handleSwitchFloor}
             onOpenStoreStock={() => {
               setStoreInitialSection('order');
               switchWorkspaceMode('store');
@@ -879,7 +1076,11 @@ export function App() {
           {(layout.isPortrait || layout.isTouchCoarse) && !selectedTarget && (
             <div
               className={`fixed left-3.5 z-20 pointer-events-none ${
-                layout.isPortrait ? 'bottom-[80px]' : 'bottom-4'
+                layout.isPortrait
+                  ? 'bottom-[80px]'
+                  : settings.dockCollapsed
+                  ? 'bottom-10'
+                  : 'bottom-[74px]'
               }`}
             >
               <TouchJoystick
@@ -895,11 +1096,13 @@ export function App() {
                 ? selectedTarget
                   ? 'top-[62px]'
                   : 'bottom-[88px]'
-                : 'bottom-4'
+                : settings.dockCollapsed
+                ? 'bottom-10'
+                : 'bottom-[74px]'
             }`}
           >
             {activeTask ? (
-              <div className="ui-anim-scale pointer-events-auto px-3.5 py-2 rounded-xl bg-[#183a34] text-[#fbf8f1] border border-[#d4a853] shadow-lg flex items-center gap-3">
+              <div className="ui-anim-scale pointer-events-auto px-3.5 py-2 rounded-lg bg-[#183C34] text-[#FDFBF6] border border-[#C4963D] shadow-lg flex items-center gap-3">
                 <div>
                   <div className="text-xs font-bold">
                     {activeTask.kind === 'restock'
@@ -908,27 +1111,19 @@ export function App() {
                   </div>
                   <div className="mt-1 h-1.5 w-32 rounded-full bg-white/25 overflow-hidden">
                     <div
-                      className="h-full bg-[#e6be67] transition-all"
+                      className="h-full bg-[#C4963D] origin-left transition-transform duration-150"
                       style={{
-                        width: `${
-                          activeTask.kind === 'restock'
-                            ? Math.min(
-                                100,
-                                Math.round(
-                                  ((storeState.fixtures
-                                    .find((f) => f.id === activeTask.fixtureId)
-                                    ?.slots.find((s) => s.skuId === activeTask.skuId)?.qty ?? 0) /
-                                    10) *
-                                    100
-                                )
-                              )
-                            : Math.min(
-                                100,
-                                Math.round(
-                                  (activeTask.elapsedMinutes / Math.max(1, activeTask.totalMinutes)) * 100
-                                )
-                              )
-                        }%`,
+                        transform: `scaleX(${Math.max(
+                          0,
+                          Math.min(
+                            1,
+                            activeTask.kind === 'restock'
+                              ? (storeState.fixtures
+                                  .find((f) => f.id === activeTask.fixtureId)
+                                  ?.slots.find((s) => s.skuId === activeTask.skuId)?.qty ?? 0) / 10
+                              : activeTask.elapsedMinutes / Math.max(1, activeTask.totalMinutes)
+                          )
+                        )})`,
                       }}
                     />
                   </div>
@@ -937,29 +1132,42 @@ export function App() {
                   type="button"
                   aria-label="Cancel active task"
                   onClick={() => commitState(cancelPlayerActiveTask(stateRef.current))}
-                  className="ui-btn focus-ring-light min-w-[36px] min-h-[36px] rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center justify-center cursor-pointer"
+                  className="ui-btn focus-ring-light min-w-[34px] min-h-[34px] rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             ) : (
               nearbyFixture &&
-              (FIXTURES[nearbyFixture.type].isDisplay || FIXTURES[nearbyFixture.type].isCheckout) && (
+              (FIXTURES[nearbyFixture.type].isDisplay ||
+                (FIXTURES[nearbyFixture.type].isCheckout &&
+                  !FIXTURES[nearbyFixture.type].isSelfCheckout) ||
+                FIXTURES[nearbyFixture.type].isStairs) && (
                 <button
                   type="button"
                   data-testid="proximity-action-btn"
                   onClick={triggerProximityAction}
-                  className="ui-anim-scale ui-btn focus-ring-light pointer-events-auto min-h-[46px] px-4 rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] border border-[#d4a853]/70 shadow-lg text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  className="ui-anim-scale ui-btn focus-ring-light pointer-events-auto min-h-[44px] px-4 rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] border border-[#C4963D]/80 shadow-lg text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
                 >
-                  {FIXTURES[nearbyFixture.type].isCheckout ? (
+                  {FIXTURES[nearbyFixture.type].isStairs ? (
                     <>
-                      <CheckCircle2 className="w-4 h-4 text-[#e6be67]" />
-                      Ring Up (E)
+                      <ArrowUpDown className="w-4 h-4 text-[#C4963D]" />
+                      {(storeState.player.floor ?? 0) === (nearbyFixture.floor ?? 0)
+                        ? `Go Up to ${(nearbyFixture.floor ?? 0) + 2}F`
+                        : `Go Down to ${(nearbyFixture.floor ?? 0) + 1}F`}
+                      <span className="ui-keycap-dark">E</span>
+                    </>
+                  ) : FIXTURES[nearbyFixture.type].isCheckout ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-[#C4963D]" />
+                      Ring Up
+                      <span className="ui-keycap-dark">E</span>
                     </>
                   ) : (
                     <>
-                      <PackagePlus className="w-4 h-4 text-[#e6be67]" />
-                      Restock {FIXTURES[nearbyFixture.type].shortName} (E)
+                      <PackagePlus className="w-4 h-4 text-[#C4963D]" />
+                      Restock {FIXTURES[nearbyFixture.type].shortName}
+                      <span className="ui-keycap-dark">E</span>
                     </>
                   )}
                 </button>
@@ -974,6 +1182,12 @@ export function App() {
         <BuildModeView
           state={storeState}
           layout={layout}
+          ghostView={buildGhostView}
+          ghostWallsVisible={ghostWallsVisible}
+          onSetGhostView={handleSetBuildGhostView}
+          onToggleGhostWalls={handleToggleGhostWalls}
+          onResetGhostCamera={handleResetGhostCamera}
+          onSwitchFloor={handleSwitchFloor}
           onCheckoutBuildCart={handleCheckoutBuildCart}
           onPlaceFromInventory={handlePlaceFromInventory}
           onRotateFixture={handleRotateFixture}
@@ -1002,6 +1216,13 @@ export function App() {
           onAssignEmployeeTask={handleAssignEmployeeTask}
           onFireEmployee={handleFireEmployee}
           onExpandStore={handleExpandStore}
+          onPurchaseLandChunk={handlePurchaseLandChunk}
+          onUnlockStoreFloor={handleUnlockStoreFloor}
+          onUpgradeOperatingHours={handleUpgradeOperatingHours}
+          onUnlockProductPack={handleUnlockProductPack}
+          onStartMarketingCampaign={handleStartMarketingCampaign}
+          onCleanStore={handleCleanStore}
+          onQuickForward={handleQuickForward}
           onClaimGrant={handleClaimGrant}
         />
       )}
@@ -1012,14 +1233,14 @@ export function App() {
           key={toast.id}
           role="status"
           aria-live="polite"
-          className={`ui-anim-toast fixed left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl shadow-lg text-xs font-semibold max-w-[90vw] text-center pointer-events-none ${
-            layout.isPortrait ? 'top-[62px]' : 'top-[68px]'
+          className={`ui-anim-toast fixed left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg border shadow-lg text-xs font-semibold max-w-[90vw] text-center pointer-events-none ${
+            layout.isPortrait ? 'top-[62px]' : 'top-[64px]'
           } ${
             toast.tone === 'error'
-              ? 'bg-[#b91c1c] text-white'
+              ? 'bg-[#B42318] border-[#912018] text-[#FDFBF6]'
               : toast.tone === 'warn'
-              ? 'bg-[#b45309] text-white'
-              : 'bg-[#183a34] text-[#fbf8f1]'
+              ? 'bg-[#B45309] border-[#92400E] text-[#FDFBF6]'
+              : 'bg-[#183C34] border-[#C4963D]/60 text-[#FDFBF6]'
           }`}
         >
           {toast.text}
@@ -1035,19 +1256,6 @@ export function App() {
           onReturnTitle={() => {
             persistNow(stateRef.current, true);
             setGameMode('title');
-          }}
-        />
-      )}
-
-      {gameMode === 'playing' && storeState.pendingDayReport && (
-        <DayReportModal
-          state={storeState}
-          report={storeState.pendingDayReport}
-          onClaimGrant={handleClaimGrant}
-          onStartNextDay={() => {
-            const next = startNextDay(stateRef.current);
-            commitState(next, { save: true });
-            retailAudio.playTap();
           }}
         />
       )}

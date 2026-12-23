@@ -5,6 +5,7 @@ import {
   FIXTURES,
   PRODUCT_LIST,
   PRODUCTS,
+  STARTER_UNLOCKED_CATEGORIES,
   STORAGE_RACK_CAPACITY,
 } from './catalog';
 import type {
@@ -578,9 +579,14 @@ export function isProductOrderableInStore(
   return product.compatibleRackTypes.some((rt) => racks.has(rt));
 }
 
+export function isCategoryUnlocked(state: StoreState, categoryId: CategoryId): boolean {
+  const list = state.unlockedCategoryIds ?? STARTER_UNLOCKED_CATEGORIES;
+  return list.includes(categoryId);
+}
+
 export function getUnlockedCategories(state: StoreState): CategoryDef[] {
   const installedRacks = getInstalledRackTypes(state);
-  const hasSecureCase = state.fixtures.some((f) => f.type === 'secure_cabinet');
+  const unlockedSet = new Set<CategoryId>(state.unlockedCategoryIds ?? STARTER_UNLOCKED_CATEGORIES);
 
   const ownedOrOrderedCategories = new Set<CategoryId>();
   for (const f of state.fixtures) {
@@ -602,11 +608,8 @@ export function getUnlockedCategories(state: StoreState): CategoryDef[] {
   }
 
   return CATEGORY_LIST.filter((cat) => {
-    const reqTier = CATEGORY_TIER_REQUIREMENTS[cat.id];
-    const secureEarlyUnlock = hasSecureCase && (cat.id === 'CAT-09' || cat.id === 'CAT-20');
-    const tierUnlocked =
-      state.storeLevel >= reqTier || secureEarlyUnlock || ownedOrOrderedCategories.has(cat.id);
-    if (!tierUnlocked) return false;
+    const unlocked = unlockedSet.has(cat.id) || ownedOrOrderedCategories.has(cat.id);
+    if (!unlocked) return false;
 
     return PRODUCT_LIST.some(
       (p) => p.categoryId === cat.id && isProductOrderableInStore(state, p, installedRacks)
@@ -616,6 +619,7 @@ export function getUnlockedCategories(state: StoreState): CategoryDef[] {
 
 export function getUnlockedCategoryProducts(state: StoreState, categoryId: CategoryId): ProductDef[] {
   const installedRacks = getInstalledRackTypes(state);
+  if (!isCategoryUnlocked(state, categoryId)) return [];
   return PRODUCT_LIST.filter(
     (p) => p.categoryId === categoryId && isProductOrderableInStore(state, p, installedRacks)
   );

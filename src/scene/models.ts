@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FIXTURES, PRODUCTS } from '../game/catalog';
+import { FIXTURES, FLOOR_HEIGHT, PRODUCTS } from '../game/catalog';
 import { getRackUsedUnits } from '../game/inventory';
 import type {
   GraphicsQuality,
@@ -35,12 +35,82 @@ export interface FixtureVisual {
   dispose: () => void;
 }
 
+function createJitteredFoliageGeo(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(0.5, 1);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    // Deterministic smooth radial bump so lobes read organically without spiky noise
+    const wave =
+      1 +
+      0.11 * Math.sin(vx * 5.2 + vy * 3.1) +
+      0.08 * Math.cos(vz * 4.7 - vy * 2.4);
+    pos.setXYZ(i, vx * wave, vy * wave * 0.88, vz * wave);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createLathePlanterGeo(): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.18, 0.0),
+    new THREE.Vector2(0.20, 0.04),
+    new THREE.Vector2(0.24, 0.22),
+    new THREE.Vector2(0.27, 0.36),
+    new THREE.Vector2(0.30, 0.39),
+    new THREE.Vector2(0.30, 0.45),
+    new THREE.Vector2(0.25, 0.46),
+    new THREE.Vector2(0.23, 0.41),
+    new THREE.Vector2(0.0, 0.41),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 18);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createExtrudedVanCabGeo(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.55, 0.0);
+  shape.lineTo(0.82, 0.0);
+  shape.quadraticCurveTo(0.95, 0.02, 0.96, 0.16);
+  shape.lineTo(0.92, 0.50);
+  shape.quadraticCurveTo(0.88, 0.64, 0.72, 0.68);
+  shape.lineTo(0.36, 0.76);
+  shape.lineTo(0.04, 1.24);
+  shape.quadraticCurveTo(-0.08, 1.36, -0.26, 1.36);
+  shape.lineTo(-0.55, 1.36);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 1.46,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -0.73);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function deterministicJitter(idx: number, seed: number): number {
+  const s = Math.sin(idx * 12.9898 + seed * 78.233) * 43758.5453;
+  return (s - Math.floor(s)) * 2 - 1;
+}
+
 export class SharedModelAssets {
   public readonly unitBox = new THREE.BoxGeometry(1, 1, 1);
-  public readonly unitCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
-  public readonly unitSphere = new THREE.SphereGeometry(0.5, 12, 10);
-  public readonly unitCone = new THREE.ConeGeometry(0.5, 1, 10);
-  public readonly shadowDisc = new THREE.CircleGeometry(0.45, 18);
+  public readonly unitCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 14);
+  public readonly unitSphere = new THREE.SphereGeometry(0.5, 14, 10);
+  public readonly unitCone = new THREE.ConeGeometry(0.5, 1, 12);
+  public readonly shadowDisc = new THREE.CircleGeometry(0.45, 22);
+  public readonly foliageLobeGeo = createJitteredFoliageGeo();
+  public readonly planterGeo = createLathePlanterGeo();
+  public readonly vanCabGeo = createExtrudedVanCabGeo();
+  public readonly trunkGeo = new THREE.CylinderGeometry(0.11, 0.19, 1, 10);
   public readonly labelCache: ProductLabelCache;
   public readonly fabricNormal: THREE.DataTexture;
   public readonly characterBank: CharacterAssetBank;
@@ -54,69 +124,90 @@ export class SharedModelAssets {
   public readonly frostTrimMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     emissive: 0x0ea5e9,
-    emissiveIntensity: 0.28,
+    emissiveIntensity: 0.24,
     roughness: 0.3,
   });
   public readonly coolLedMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    emissive: 0x38bdf8,
-    emissiveIntensity: 0.48,
+    color: 0xe6f4ff,
+    emissive: 0x7dd3fc,
+    emissiveIntensity: 0.52,
     roughness: 0.2,
+  });
+  public readonly warmLedMat = new THREE.MeshStandardMaterial({
+    color: 0xfff0d4,
+    emissive: 0xffc66e,
+    emissiveIntensity: 0.72,
+    roughness: 0.22,
   });
   public readonly posScreenMat = new THREE.MeshStandardMaterial({
     color: 0x99f6e4,
     emissive: 0x14b8a6,
-    emissiveIntensity: 0.42,
+    emissiveIntensity: 0.38,
     roughness: 0.22,
   });
   public readonly laserRedMat = new THREE.MeshStandardMaterial({
     color: 0xfca5a5,
     emissive: 0xef4444,
-    emissiveIntensity: 0.55,
+    emissiveIntensity: 0.52,
     roughness: 0.3,
   });
   public readonly chilledTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x2563eb,
+    color: 0x2b5d73,
     roughness: 0.38,
     metalness: 0.3,
   });
   public readonly ambientTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
-    roughness: 0.48,
-    metalness: 0.25,
+    color: 0xc4963d,
+    roughness: 0.44,
+    metalness: 0.32,
   });
   public readonly brassTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd4a853,
-    roughness: 0.28,
-    metalness: 0.82,
+    color: 0xc4963d,
+    roughness: 0.24,
+    metalness: 0.88,
   });
   public readonly velvetMat: THREE.MeshStandardMaterial;
   public readonly glassMat: THREE.MeshPhysicalMaterial;
   public readonly frostGlassMat: THREE.MeshPhysicalMaterial;
   public readonly cardboardMat: THREE.MeshStandardMaterial;
   public readonly terracottaMat: THREE.MeshStandardMaterial;
+  public readonly foliageDeepMat: THREE.MeshStandardMaterial;
   public readonly foliageMat: THREE.MeshStandardMaterial;
   public readonly foliageLightMat: THREE.MeshStandardMaterial;
   public readonly barkMat: THREE.MeshStandardMaterial;
+  public readonly soilMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2f24,
+    roughness: 0.96,
+    metalness: 0.0,
+  });
   public readonly shadowMat: THREE.MeshBasicMaterial;
   public readonly doorWoodMat: THREE.MeshStandardMaterial;
   public readonly capWhiteMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
+    color: 0xfdfbf6,
     roughness: 0.35,
-    metalness: 0.1,
+    metalness: 0.08,
   });
-  public readonly vanBodyMat = new THREE.MeshStandardMaterial({
-    color: 0xf8f6f0,
-    roughness: 0.42,
-    metalness: 0.15,
-  });
+  public readonly vanBodyMat: THREE.MeshPhysicalMaterial;
   public readonly vanStripeMat = new THREE.MeshStandardMaterial({
-    color: 0x1b6b59,
-    roughness: 0.5,
+    color: 0x183c34,
+    roughness: 0.44,
+    metalness: 0.08,
   });
   public readonly vanTireMat = new THREE.MeshStandardMaterial({
-    color: 0x1f2937,
+    color: 0x20262b,
     roughness: 0.88,
+  });
+  public readonly vanHeadlightMat = new THREE.MeshStandardMaterial({
+    color: 0xfff8e6,
+    emissive: 0xffe4a8,
+    emissiveIntensity: 0.1,
+    roughness: 0.2,
+  });
+  public readonly vanTaillightMat = new THREE.MeshStandardMaterial({
+    color: 0xd94e3b,
+    emissive: 0xd94e3b,
+    emissiveIntensity: 0.1,
+    roughness: 0.28,
   });
 
   constructor(textures: ProceduralTextureSet, isLowQuality: boolean) {
@@ -204,29 +295,38 @@ export class SharedModelAssets {
       metalness: 0.04,
     });
 
-    this.foliageMat = new THREE.MeshStandardMaterial({
-      color: 0x9ad8a6,
+    this.foliageDeepMat = new THREE.MeshStandardMaterial({
+      color: 0x2c553a,
       map: s.foliageColor,
       normalMap: s.foliageNormal,
-      normalScale: new THREE.Vector2(0.9, 0.9),
-      roughness: 0.82,
-      metalness: 0.02,
-    });
-
-    this.foliageLightMat = new THREE.MeshStandardMaterial({
-      color: 0xbef0c6,
-      map: s.foliageColor,
-      normalMap: s.foliageNormal,
-      normalScale: new THREE.Vector2(0.9, 0.9),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughness: 0.78,
       metalness: 0.02,
     });
 
+    this.foliageMat = new THREE.MeshStandardMaterial({
+      color: 0x568c60,
+      map: s.foliageColor,
+      normalMap: s.foliageNormal,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      roughness: 0.74,
+      metalness: 0.02,
+    });
+
+    this.foliageLightMat = new THREE.MeshStandardMaterial({
+      color: 0x82b87b,
+      map: s.foliageColor,
+      normalMap: s.foliageNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.72,
+      metalness: 0.02,
+    });
+
     this.barkMat = new THREE.MeshStandardMaterial({
-      color: 0xd8c0ad,
+      color: 0xd0b6a0,
       map: s.barkColor,
       normalMap: s.barkNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.9, 0.9),
       roughness: 0.92,
       metalness: 0.0,
     });
@@ -237,35 +337,54 @@ export class SharedModelAssets {
       normalMap: s.woodNormal,
       normalScale: new THREE.Vector2(0.75, 0.75),
       roughnessMap: s.woodRoughness,
-      roughness: 0.76,
+      roughness: 0.72,
       metalness: 0.06,
     });
 
+    this.vanBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf9f6ef,
+      roughness: 0.34,
+      metalness: 0.08,
+      clearcoat: isLowQuality ? 0 : 0.52,
+      clearcoatRoughness: 0.24,
+    });
+
     this.glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xdff4ff,
-      roughness: 0.12,
-      metalness: 0.05,
+      color: 0xe6f4fb,
+      roughness: 0.08,
+      metalness: 0.04,
+      ior: 1.5,
+      reflectivity: 0.9,
+      envMapIntensity: 1.2,
       transparent: true,
-      opacity: isLowQuality ? 0.28 : 0.36,
+      opacity: isLowQuality ? 0.26 : 0.34,
       depthWrite: false,
-      clearcoat: isLowQuality ? 0 : 0.85,
+      clearcoat: isLowQuality ? 0 : 0.92,
+      clearcoatRoughness: 0.06,
     });
 
     this.frostGlassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xbae6fd,
-      roughness: 0.24,
+      color: 0xcbe8f6,
+      roughness: 0.22,
       metalness: 0.04,
+      ior: 1.5,
+      reflectivity: 0.85,
+      envMapIntensity: 1.05,
       transparent: true,
-      opacity: isLowQuality ? 0.34 : 0.44,
+      opacity: isLowQuality ? 0.32 : 0.42,
       depthWrite: false,
-      clearcoat: isLowQuality ? 0 : 0.65,
+      clearcoat: isLowQuality ? 0 : 0.7,
+      clearcoatRoughness: 0.18,
     });
 
     this.shadowMat = new THREE.MeshBasicMaterial({
       map: textures.contactShadow,
       transparent: true,
       depthWrite: false,
-      opacity: 0.46,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      opacity: 0.44,
     });
   }
 
@@ -275,6 +394,10 @@ export class SharedModelAssets {
     this.unitSphere.dispose();
     this.unitCone.dispose();
     this.shadowDisc.dispose();
+    this.foliageLobeGeo.dispose();
+    this.planterGeo.dispose();
+    this.vanCabGeo.dispose();
+    this.trunkGeo.dispose();
     this.labelCache.dispose();
     this.characterBank.dispose();
     this.steelMat.dispose();
@@ -285,6 +408,7 @@ export class SharedModelAssets {
     this.freezerBodyMat.dispose();
     this.frostTrimMat.dispose();
     this.coolLedMat.dispose();
+    this.warmLedMat.dispose();
     this.posScreenMat.dispose();
     this.laserRedMat.dispose();
     this.chilledTrimMat.dispose();
@@ -295,15 +419,19 @@ export class SharedModelAssets {
     this.frostGlassMat.dispose();
     this.cardboardMat.dispose();
     this.terracottaMat.dispose();
+    this.foliageDeepMat.dispose();
     this.foliageMat.dispose();
     this.foliageLightMat.dispose();
     this.barkMat.dispose();
+    this.soilMat.dispose();
     this.shadowMat.dispose();
     this.doorWoodMat.dispose();
     this.capWhiteMat.dispose();
     this.vanBodyMat.dispose();
     this.vanStripeMat.dispose();
     this.vanTireMat.dispose();
+    this.vanHeadlightMat.dispose();
+    this.vanTaillightMat.dispose();
   }
 }
 
@@ -431,39 +559,47 @@ export function buildFixtureVisual(
   const ownedMaterials: THREE.Material[] = [];
   let beaconMat: THREE.MeshStandardMaterial | undefined;
 
-  // Selection highlight ring
-  const ringGeo = new THREE.RingGeometry(
-    Math.max(def.width, def.depth) * 0.48,
-    Math.max(def.width, def.depth) * 0.56,
-    24
-  );
+  // Burnished brass double-bevel selection ring at exact Y stratum (baseY + 0.038, renderOrder 2)
+  const rOuter = Math.max(def.width, def.depth) * 0.56;
+  const rInner = Math.max(def.width, def.depth) * 0.49;
+  const ringGeo = new THREE.RingGeometry(rInner, rOuter, 36);
   const ringMat = new THREE.MeshBasicMaterial({
-    color: 0x1b6b59,
+    color: 0xc4963d,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.85,
+    depthWrite: false,
+    opacity: 0.9,
   });
   ownedGeometries.push(ringGeo);
   ownedMaterials.push(ringMat);
 
   const selectionRing = new THREE.Mesh(ringGeo, ringMat);
   selectionRing.rotation.x = -Math.PI / 2;
-  selectionRing.position.y = 0.035;
+  selectionRing.position.y = 0.018;
+  selectionRing.renderOrder = 2;
   selectionRing.visible = false;
   group.add(selectionRing);
 
   const w = def.width;
   const d = def.depth;
 
-  // Soft floor contact grounding shadow beneath every fixture
+  // Soft floor contact shadow at exact Y stratum (baseY + 0.031, renderOrder 1)
   const floorContact = new THREE.Mesh(assets.shadowDisc, assets.shadowMat);
   floorContact.rotation.x = -Math.PI / 2;
-  floorContact.position.y = 0.004;
+  floorContact.position.y = 0.011;
+  floorContact.renderOrder = 1;
   floorContact.scale.set(w * 1.18, d * 1.18, 1);
   group.add(floorContact);
 
   // Raycast hit volume
-  const hitHeight = fixture.type === 'plant' ? 1.5 : fixture.type === 'checkout' ? 1.15 : 1.75;
+  const hitHeight =
+    fixture.type === 'plant'
+      ? 1.5
+      : fixture.type === 'checkout' || fixture.type === 'self_checkout'
+      ? 1.45
+      : fixture.type === 'stairs'
+      ? FLOOR_HEIGHT
+      : 1.75;
   const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
   ownedMaterials.push(hitMat);
   const hitMesh = new THREE.Mesh(assets.unitBox, hitMat);
@@ -507,7 +643,8 @@ export function buildFixtureVisual(
       addPart(group, assets.unitBox, assets.steelMat, w - 0.26, 0.03, d * 0.68, 0, sy, 0.0, false);
       addPart(group, assets.unitBox, assets.capWhiteMat, w - 0.26, 0.018, 0.02, 0, sy, d * 0.34, false);
     }
-    addPart(group, assets.unitBox, assets.glassMat, w - 0.24, 1.38, 0.025, 0, 0.94, d * 0.42, false);
+    const coolerGlass = addPart(group, assets.unitBox, assets.glassMat, w - 0.24, 1.38, 0.025, 0, 0.94, d * 0.42, false);
+    coolerGlass.renderOrder = 3;
     addPart(group, assets.unitBox, assets.steelMat, 0.04, 1.38, 0.04, 0, 0.94, d * 0.43, false);
     // Double glass door vertical handles
     addPart(group, assets.unitBox, assets.steelMat, 0.025, 0.42, 0.035, -0.06, 0.94, d * 0.455, false);
@@ -525,7 +662,8 @@ export function buildFixtureVisual(
       addPart(group, assets.unitBox, assets.steelMat, w - 0.26, 0.035, d * 0.66, 0, sy, 0.0, false);
       addPart(group, assets.unitBox, assets.frostTrimMat, w - 0.26, 0.016, 0.02, 0, sy, d * 0.33, false);
     }
-    addPart(group, assets.unitBox, assets.frostGlassMat, w - 0.24, 1.36, 0.03, 0, 0.95, d * 0.42, false);
+    const freezerGlass = addPart(group, assets.unitBox, assets.frostGlassMat, w - 0.24, 1.36, 0.03, 0, 0.95, d * 0.42, false);
+    freezerGlass.renderOrder = 3;
     addPart(group, assets.unitBox, assets.darkMetalMat, 0.05, 1.36, 0.04, 0, 0.95, d * 0.43, false);
     addPart(group, assets.unitBox, assets.steelMat, 0.026, 0.44, 0.04, -0.065, 0.95, d * 0.455, false);
     addPart(group, assets.unitBox, assets.steelMat, 0.026, 0.44, 0.04, 0.065, 0.95, d * 0.455, false);
@@ -535,6 +673,9 @@ export function buildFixtureVisual(
     addPart(group, assets.unitBox, assets.warmOakMat, w - 0.1, 0.64, d - 0.14, 0, 0.40, 0, castShadow);
     addPart(group, assets.unitBox, assets.creamMetalMat, w - 0.16, 0.05, d - 0.18, 0, 0.74, 0, castShadow);
     addPart(group, assets.unitBox, assets.warmOakMat, w - 0.24, 0.04, d * 0.42, 0, 1.08, -0.10, castShadow);
+    // Warm 2800K brass showcase LED strip illuminating pastries
+    addPart(group, assets.unitBox, assets.warmLedMat, w - 0.26, 0.025, 0.055, 0, 1.30, -0.18, false);
+    addPart(group, assets.unitBox, assets.brassTrimMat, w - 0.24, 0.018, 0.075, 0, 1.32, -0.18, false);
     // Brass vertical corner frames + rear service steel ledge
     for (const bx of [-w * 0.42, w * 0.42]) {
       addPart(group, assets.unitBox, assets.brassTrimMat, 0.03, 0.60, 0.03, bx, 1.04, -d * 0.34, false);
@@ -542,7 +683,9 @@ export function buildFixtureVisual(
     addPart(group, assets.unitBox, assets.steelMat, w - 0.14, 0.03, 0.12, 0, 0.75, -d * 0.36, false);
     const glassFront = addPart(group, assets.unitBox, assets.glassMat, w - 0.16, 0.62, 0.025, 0, 1.04, 0.32, false);
     glassFront.rotation.x = -0.22;
-    addPart(group, assets.unitBox, assets.glassMat, w - 0.16, 0.025, d * 0.66, 0, 1.34, -0.04, false);
+    glassFront.renderOrder = 3;
+    const glassTop = addPart(group, assets.unitBox, assets.glassMat, w - 0.16, 0.025, d * 0.66, 0, 1.34, -0.04, false);
+    glassTop.renderOrder = 3;
     group.add(productMount);
   } else if (fixture.type === 'secure_cabinet') {
     addPart(group, assets.unitBox, assets.darkMetalMat, w - 0.08, 0.52, d - 0.12, 0, 0.26, 0, castShadow);
@@ -554,9 +697,13 @@ export function buildFixtureVisual(
     }
     addPart(group, assets.unitBox, assets.darkMetalMat, w - 0.08, 0.12, d - 0.10, 0, 1.72, 0, castShadow);
     addPart(group, assets.unitBox, assets.brassTrimMat, w - 0.10, 0.035, d - 0.08, 0, 1.65, 0, false);
+    // Warm 2800K showcase LED strip under top crown
+    addPart(group, assets.unitBox, assets.warmLedMat, w - 0.22, 0.022, 0.08, 0, 1.62, 0.04, false);
     addPart(group, assets.unitBox, assets.velvetMat, w - 0.22, 0.035, d * 0.62, 0, 1.06, 0, false);
-    addPart(group, assets.unitBox, assets.glassMat, w - 0.18, 1.12, 0.02, 0, 1.10, d * 0.41, false);
-    addPart(group, assets.unitBox, assets.glassMat, w - 0.18, 1.12, 0.02, 0, 1.10, -d * 0.41, false);
+    const secGlassF = addPart(group, assets.unitBox, assets.glassMat, w - 0.18, 1.12, 0.02, 0, 1.10, d * 0.41, false);
+    const secGlassB = addPart(group, assets.unitBox, assets.glassMat, w - 0.18, 1.12, 0.02, 0, 1.10, -d * 0.41, false);
+    secGlassF.renderOrder = 3;
+    secGlassB.renderOrder = 3;
     addPart(group, assets.unitBox, assets.brassTrimMat, 0.05, 0.08, 0.03, 0.06, 1.05, d * 0.42, false);
     group.add(productMount);
   } else if (fixture.type === 'checkout') {
@@ -586,13 +733,87 @@ export function buildFixtureVisual(
 
     addPart(group, assets.unitCyl, assets.steelMat, 0.04, 0.86, 0.04, -0.82, 1.30, -0.32, castShadow);
     beaconMat = new THREE.MeshStandardMaterial({
-      color: 0x10b981,
-      emissive: 0x059669,
-      emissiveIntensity: 0.45,
-      roughness: 0.3,
+      color: 0x1e6b52,
+      emissive: 0x1e6b52,
+      emissiveIntensity: 0.42,
+      roughness: 0.26,
     });
     ownedMaterials.push(beaconMat);
-    addPart(group, assets.unitBox, beaconMat, 0.24, 0.14, 0.14, -0.82, 1.76, -0.32, false);
+    // Frosted chamfered cylindrical lantern beacon
+    addPart(group, assets.unitCyl, beaconMat, 0.18, 0.15, 0.18, -0.82, 1.76, -0.32, false);
+    addPart(group, assets.unitCyl, assets.brassTrimMat, 0.21, 0.028, 0.21, -0.82, 1.845, -0.32, false);
+    addPart(group, assets.unitCyl, assets.brassTrimMat, 0.21, 0.028, 0.21, -0.82, 1.68, -0.32, false);
+  } else if (fixture.type === 'self_checkout') {
+    // Compact automated Self-Scan Kiosk pedestal + scanner + touchscreen + status pole
+    addPart(group, assets.unitBox, assets.darkMetalMat, 0.72, 0.08, 0.72, 0, 0.04, 0, castShadow);
+    addPart(group, assets.unitBox, assets.creamMetalMat, 0.66, 0.76, 0.64, 0, 0.46, 0, castShadow);
+    addPart(group, assets.unitBox, assets.steelMat, 0.74, 0.05, 0.68, 0, 0.86, 0, castShadow);
+    // Flatbed barcode scanner & red laser strip
+    addPart(group, assets.unitBox, assets.darkMetalMat, 0.26, 0.025, 0.26, -0.08, 0.895, 0.06, false);
+    addPart(group, assets.unitBox, assets.laserRedMat, 0.14, 0.012, 0.02, -0.08, 0.91, 0.06, false);
+    // Bagging scale & brass rail on right side
+    addPart(group, assets.unitBox, assets.darkMetalMat, 0.24, 0.03, 0.42, 0.22, 0.895, 0.02, false);
+    addPart(group, assets.unitBox, assets.brassTrimMat, 0.025, 0.05, 0.42, 0.35, 0.91, 0.02, false);
+    // Angled customer touchscreen kiosk
+    addPart(group, assets.unitCyl, assets.darkMetalMat, 0.07, 0.36, 0.07, -0.08, 1.06, -0.18, castShadow);
+    const kioskFrame = addPart(group, assets.unitBox, assets.darkMetalMat, 0.38, 0.32, 0.055, -0.08, 1.28, -0.14, castShadow);
+    kioskFrame.rotation.x = 0.22;
+    const kioskScreen = addPart(group, assets.unitBox, assets.posScreenMat, 0.32, 0.25, 0.015, -0.08, 1.28, -0.11, false);
+    kioskScreen.rotation.x = 0.22;
+    // Card reader
+    addPart(group, assets.unitBox, assets.darkMetalMat, 0.10, 0.14, 0.06, 0.18, 1.04, 0.18, false);
+    addPart(group, assets.unitBox, assets.posScreenMat, 0.07, 0.07, 0.015, 0.18, 1.06, 0.21, false);
+    // Beacon pole
+    addPart(group, assets.unitCyl, assets.steelMat, 0.035, 0.82, 0.035, 0.26, 1.29, -0.22, castShadow);
+    beaconMat = new THREE.MeshStandardMaterial({
+      color: 0x2b7a6b,
+      emissive: 0x2b7a6b,
+      emissiveIntensity: 0.44,
+      roughness: 0.26,
+    });
+    ownedMaterials.push(beaconMat);
+    addPart(group, assets.unitCyl, beaconMat, 0.15, 0.13, 0.15, 0.26, 1.72, -0.22, false);
+    addPart(group, assets.unitCyl, assets.brassTrimMat, 0.175, 0.024, 0.175, 0.26, 1.795, -0.22, false);
+    addPart(group, assets.unitCyl, assets.brassTrimMat, 0.175, 0.024, 0.175, 0.26, 1.65, -0.22, false);
+  } else if (fixture.type === 'stairs') {
+    // 1x2 Staircase rising smoothly from south (+Z) entry up to north (-Z) FLOOR_HEIGHT
+    const steps = 10;
+    const totalRise = FLOOR_HEIGHT;
+    const totalRun = 1.84;
+    const stepH = totalRise / steps;
+    const stepD = totalRun / steps;
+    for (let i = 0; i < steps; i++) {
+      const sy = (i + 1) * stepH;
+      const pz = 0.92 - (i + 0.5) * stepD;
+      addPart(group, assets.unitBox, assets.darkMetalMat, w - 0.16, sy * 0.92, stepD * 0.94, 0, sy * 0.46, pz, castShadow);
+      addPart(group, assets.unitBox, assets.warmOakMat, w - 0.12, 0.055, stepD * 1.04, 0, sy - 0.02, pz, castShadow);
+    }
+    // Warm oak handrails, burnished brass balusters & mitered newel caps
+    for (const sx of [-w * 0.44, w * 0.44]) {
+      addPart(group, assets.unitBox, assets.darkMetalMat, 0.055, 0.95, 0.055, sx, 0.48, 0.88, castShadow);
+      addPart(group, assets.unitBox, assets.brassTrimMat, 0.08, 0.035, 0.08, sx, 0.97, 0.88, false);
+      addPart(group, assets.unitBox, assets.darkMetalMat, 0.055, 0.95, 0.055, sx, totalRise + 0.45, -0.88, castShadow);
+      addPart(group, assets.unitBox, assets.brassTrimMat, 0.08, 0.035, 0.08, sx, totalRise + 0.94, -0.88, false);
+      for (let bi = 1; bi <= 3; bi++) {
+        const t = bi / 4;
+        const bz = 0.88 - t * 1.76;
+        const by = t * totalRise + 0.46;
+        addPart(group, assets.unitCyl, assets.brassTrimMat, 0.024, 0.84, 0.024, sx, by, bz, false);
+      }
+      const rail = addPart(
+        group,
+        assets.unitBox,
+        assets.warmOakMat,
+        0.058,
+        0.052,
+        Math.hypot(totalRun, totalRise),
+        sx,
+        totalRise * 0.5 + 0.88,
+        0,
+        castShadow
+      );
+      rail.rotation.x = Math.atan2(totalRise, totalRun);
+    }
   } else if (
     fixture.type === 'storage' ||
     fixture.type === 'chilled_storage' ||
@@ -616,24 +837,47 @@ export function buildFixtureVisual(
     }
     const cartonYs = [0.40, 0.96, 1.52];
     const cartonXs = [-0.62, -0.20, 0.22, 0.62];
+    let slotIdx = 0;
     for (const cy of cartonYs) {
       for (const cx of cartonXs) {
-        const carton = addPart(group, assets.unitBox, assets.cardboardMat, 0.34, 0.28, 0.56, cx, cy, 0, castShadow);
+        const jS = 1 + deterministicJitter(slotIdx, 1) * 0.03;
+        const jYaw = deterministicJitter(slotIdx, 2) * 0.06;
+        const carton = addPart(
+          group,
+          assets.unitBox,
+          assets.cardboardMat,
+          0.34 * jS,
+          0.28 * (1 + deterministicJitter(slotIdx, 3) * 0.03),
+          0.56 * jS,
+          cx + deterministicJitter(slotIdx, 4) * 0.014,
+          cy,
+          deterministicJitter(slotIdx, 5) * 0.018,
+          castShadow
+        );
+        carton.rotation.y = jYaw;
         carton.visible = false;
         rackCartonMeshes.push(carton);
+        slotIdx++;
       }
     }
   } else if (fixture.type === 'plant') {
-    // Rimmed terracotta pot + stepped micro-voxel foliage crown
-    addPart(group, assets.unitBox, assets.terracottaMat, 0.48, 0.40, 0.48, 0, 0.20, 0, castShadow);
-    addPart(group, assets.unitBox, assets.terracottaMat, 0.56, 0.09, 0.56, 0, 0.41, 0, castShadow);
-    addPart(group, assets.unitBox, assets.barkMat, 0.44, 0.04, 0.44, 0, 0.44, 0, false);
-    addPart(group, assets.unitBox, assets.barkMat, 0.11, 0.66, 0.11, 0, 0.75, 0, castShadow);
-    // Voxelized foliage cluster blocks
-    addPart(group, assets.unitBox, assets.foliageMat, 0.58, 0.42, 0.58, 0, 1.16, 0, castShadow);
-    addPart(group, assets.unitBox, assets.foliageLightMat, 0.42, 0.32, 0.42, 0.14, 1.38, 0.10, castShadow);
-    addPart(group, assets.unitBox, assets.foliageMat, 0.38, 0.30, 0.38, -0.15, 1.28, -0.12, castShadow);
-    addPart(group, assets.unitBox, assets.foliageLightMat, 0.24, 0.20, 0.24, -0.04, 1.54, 0.02, castShadow);
+    // Artisan turned lathe terracotta vessel + saucer + soil mound + organic leaf lobes
+    addPart(group, assets.unitCyl, assets.terracottaMat, 0.50, 0.035, 0.50, 0, 0.018, 0, castShadow);
+    const vessel = new THREE.Mesh(assets.planterGeo, assets.terracottaMat);
+    vessel.position.y = 0.03;
+    vessel.castShadow = castShadow;
+    vessel.receiveShadow = true;
+    group.add(vessel);
+    addPart(group, assets.unitSphere, assets.soilMat, 0.44, 0.09, 0.44, 0, 0.42, 0, false);
+    const stemA = addPart(group, assets.trunkGeo, assets.barkMat, 0.28, 0.64, 0.28, -0.02, 0.72, 0.01, castShadow);
+    stemA.rotation.z = 0.08;
+    const stemB = addPart(group, assets.trunkGeo, assets.barkMat, 0.20, 0.46, 0.20, 0.05, 0.74, -0.03, castShadow);
+    stemB.rotation.z = -0.26;
+    stemB.rotation.x = 0.14;
+    addPart(group, assets.foliageLobeGeo, assets.foliageDeepMat, 0.50, 0.40, 0.48, 0.0, 1.08, 0.0, castShadow);
+    addPart(group, assets.foliageLobeGeo, assets.foliageMat, 0.40, 0.34, 0.38, 0.16, 1.24, 0.12, castShadow);
+    addPart(group, assets.foliageLobeGeo, assets.foliageLightMat, 0.36, 0.30, 0.34, -0.15, 1.20, -0.10, castShadow);
+    addPart(group, assets.foliageLobeGeo, assets.foliageLightMat, 0.30, 0.26, 0.28, 0.02, 1.38, 0.04, castShadow);
   }
 
   return {
@@ -678,10 +922,13 @@ export function syncFixtureVisualStock(
     return;
   }
 
-  if (fixture.type === 'checkout' && visual.beaconMat) {
+  if ((fixture.type === 'checkout' || fixture.type === 'self_checkout') && visual.beaconMat) {
     if (hasWaitingCustomer) {
       visual.beaconMat.color.setHex(0xf59e0b);
       visual.beaconMat.emissive.setHex(0xd97706);
+    } else if (fixture.type === 'self_checkout') {
+      visual.beaconMat.color.setHex(0x14b8a6);
+      visual.beaconMat.emissive.setHex(0x0d9488);
     } else {
       visual.beaconMat.color.setHex(0x10b981);
       visual.beaconMat.emissive.setHex(0x059669);
@@ -794,15 +1041,48 @@ export function buildPlayerVisual(assets: SharedModelAssets, castShadow: boolean
 
 export function buildBoulevardTree(assets: SharedModelAssets, castShadow: boolean): THREE.Group {
   const g = new THREE.Group();
-  // Grounded tree pit curb + soil bed + tapered trunk + layered micro-voxel canopy
-  addPart(g, assets.unitBox, assets.darkMetalMat, 0.88, 0.08, 0.88, 0, 0.04, 0, false);
-  addPart(g, assets.unitBox, assets.barkMat, 0.72, 0.05, 0.72, 0, 0.07, 0, false);
-  addPart(g, assets.unitBox, assets.barkMat, 0.46, 0.24, 0.46, 0, 0.14, 0, castShadow);
-  addPart(g, assets.unitBox, assets.barkMat, 0.30, 2.2, 0.30, 0, 1.15, 0, castShadow);
-  addPart(g, assets.unitBox, assets.foliageMat, 1.85, 1.15, 1.85, 0, 2.45, 0, castShadow);
-  addPart(g, assets.unitBox, assets.foliageLightMat, 1.30, 0.95, 1.30, 0.48, 2.95, 0.32, castShadow);
-  addPart(g, assets.unitBox, assets.foliageMat, 1.25, 0.88, 1.25, -0.46, 2.75, -0.32, castShadow);
-  addPart(g, assets.unitBox, assets.foliageLightMat, 0.95, 0.65, 0.95, -0.05, 3.35, 0.05, castShadow);
+  // Beveled dark-stone tree grate + organic bark-mulch bed
+  addPart(g, assets.unitBox, assets.darkMetalMat, 1.02, 0.07, 1.02, 0, 0.035, 0, false);
+  addPart(g, assets.unitCyl, assets.soilMat, 0.84, 0.05, 0.84, 0, 0.065, 0, false);
+
+  // Tapered flared trunk + 3 root buttresses + 2 secondary forked limbs
+  addPart(g, assets.trunkGeo, assets.barkMat, 1.15, 2.25, 1.15, 0, 1.15, 0, castShadow);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.4;
+    const root = addPart(
+      g,
+      assets.trunkGeo,
+      assets.barkMat,
+      0.56,
+      0.42,
+      0.56,
+      Math.cos(a) * 0.16,
+      0.16,
+      Math.sin(a) * 0.16,
+      castShadow
+    );
+    root.rotation.z = -Math.cos(a) * 0.55;
+    root.rotation.x = Math.sin(a) * 0.55;
+  }
+  const branchL = addPart(g, assets.trunkGeo, assets.barkMat, 0.46, 0.92, 0.46, -0.26, 2.15, 0.12, castShadow);
+  branchL.rotation.z = 0.58;
+  branchL.rotation.x = 0.22;
+  const branchR = addPart(g, assets.trunkGeo, assets.barkMat, 0.42, 0.86, 0.42, 0.28, 2.24, -0.14, castShadow);
+  branchR.rotation.z = -0.54;
+  branchR.rotation.x = -0.24;
+
+  // 7-lobe sculpted botanical canopy across 3 greens (swayed gently in rawDt)
+  const canopy = new THREE.Group();
+  canopy.position.y = 2.65;
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageDeepMat, 1.55, 1.05, 1.50, 0.0, -0.08, 0.0, castShadow);
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageMat, 1.28, 0.96, 1.22, -0.58, 0.18, 0.34, castShadow);
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageMat, 1.22, 0.92, 1.26, 0.62, 0.14, -0.28, castShadow);
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageLightMat, 1.10, 0.88, 1.08, 0.38, 0.52, 0.42, castShadow);
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageMat, 1.15, 0.86, 1.12, -0.44, 0.42, -0.46, castShadow);
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageLightMat, 1.04, 0.82, 0.98, 0.04, 0.78, -0.04, castShadow);
+  addPart(canopy, assets.foliageLobeGeo, assets.foliageLightMat, 0.82, 0.68, 0.80, -0.28, 0.74, 0.22, castShadow);
+  g.add(canopy);
+  g.userData.canopyGroup = canopy;
   return g;
 }
 
@@ -812,31 +1092,46 @@ export function buildDeliveryVan(assets: SharedModelAssets, castShadow: boolean)
   const vanShadow = new THREE.Mesh(assets.shadowDisc, assets.shadowMat);
   vanShadow.rotation.x = -Math.PI / 2;
   vanShadow.position.set(0.25, 0.015, 0);
-  vanShadow.scale.set(5.4, 2.3, 1);
+  vanShadow.scale.set(5.5, 2.35, 1);
+  vanShadow.renderOrder = 1;
   g.add(vanShadow);
 
-  addPart(g, assets.unitBox, assets.vanBodyMat, 3.6, 1.65, 1.65, -0.3, 1.15, 0, castShadow);
-  addPart(g, assets.unitBox, assets.vanStripeMat, 3.62, 0.24, 1.67, -0.3, 0.85, 0, false);
-  addPart(g, assets.unitBox, assets.vanBodyMat, 1.3, 1.15, 1.56, 2.0, 0.9, 0, castShadow);
-  addPart(g, assets.unitBox, assets.glassMat, 0.5, 0.52, 1.42, 2.38, 1.15, 0, false);
-  // Bumpers, grille, wing mirrors, headlights & tail-lights
-  addPart(g, assets.unitBox, assets.darkMetalMat, 0.14, 0.20, 1.64, 2.66, 0.44, 0, false);
-  addPart(g, assets.unitBox, assets.darkMetalMat, 0.16, 0.20, 1.72, -2.10, 0.44, 0, false);
-  addPart(g, assets.unitBox, assets.darkMetalMat, 0.06, 0.24, 0.72, 2.66, 0.68, 0, false);
-  addPart(g, assets.unitBox, assets.darkMetalMat, 0.08, 0.18, 0.12, 2.22, 1.18, -0.84, false);
-  addPart(g, assets.unitBox, assets.darkMetalMat, 0.08, 0.18, 0.12, 2.22, 1.18, 0.84, false);
-  addPart(g, assets.unitBox, assets.capWhiteMat, 0.08, 0.14, 0.20, 2.66, 0.68, -0.56, false);
-  addPart(g, assets.unitBox, assets.capWhiteMat, 0.08, 0.14, 0.20, 2.66, 0.68, 0.56, false);
-  addPart(g, assets.unitBox, assets.laserRedMat, 0.06, 0.18, 0.14, -2.11, 0.72, -0.68, false);
-  addPart(g, assets.unitBox, assets.laserRedMat, 0.06, 0.18, 0.14, -2.11, 0.72, 0.68, false);
-  addPart(g, assets.unitBox, assets.ambientTrimMat, 0.24, 0.10, 0.16, 2.0, 1.52, 0, false);
-  for (const wx of [-1.2, 1.75]) {
+  // Main cargo box with satin lacquer & boutique forest stripe
+  addPart(g, assets.unitBox, assets.vanBodyMat, 3.45, 1.66, 1.62, -0.36, 1.16, 0, castShadow);
+  addPart(g, assets.unitBox, assets.vanStripeMat, 3.48, 0.22, 1.64, -0.36, 0.86, 0, false);
+  addPart(g, assets.unitBox, assets.brassTrimMat, 3.49, 0.04, 1.65, -0.36, 0.98, 0, false);
+
+  // Beveled extruded rounded cab with sloped windshield
+  const cab = new THREE.Mesh(assets.vanCabGeo, assets.vanBodyMat);
+  cab.position.set(1.80, 0.34, 0);
+  cab.castShadow = castShadow;
+  cab.receiveShadow = true;
+  g.add(cab);
+  const windshield = addPart(g, assets.unitBox, assets.glassMat, 0.06, 0.56, 1.32, 2.02, 1.24, 0, false);
+  windshield.rotation.z = 0.58;
+  windshield.renderOrder = 3;
+
+  // Wheel arches, bumpers, grille, wing mirrors, dusk-linked lights & roof markers
+  for (const wx of [-1.22, 1.88]) {
     for (const wz of [-0.78, 0.78]) {
+      const arch = addPart(g, assets.unitCyl, assets.darkMetalMat, 0.78, 0.16, 0.78, wx, 0.36, wz * 0.96, false);
+      arch.rotation.x = Math.PI / 2;
       const wheel = addPart(g, assets.unitCyl, assets.vanTireMat, 0.62, 0.22, 0.62, wx, 0.31, wz, castShadow);
       wheel.rotation.x = Math.PI / 2;
-      const hub = addPart(g, assets.unitCyl, assets.steelMat, 0.30, 0.24, 0.30, wx, 0.31, wz, false);
+      const hub = addPart(g, assets.unitCyl, assets.steelMat, 0.32, 0.24, 0.32, wx, 0.31, wz, false);
       hub.rotation.x = Math.PI / 2;
     }
   }
+  addPart(g, assets.unitBox, assets.darkMetalMat, 0.16, 0.20, 1.66, 2.74, 0.44, 0, false);
+  addPart(g, assets.unitBox, assets.darkMetalMat, 0.18, 0.20, 1.72, -2.10, 0.44, 0, false);
+  addPart(g, assets.unitBox, assets.darkMetalMat, 0.06, 0.24, 0.72, 2.76, 0.68, 0, false);
+  addPart(g, assets.unitBox, assets.darkMetalMat, 0.08, 0.18, 0.14, 2.18, 1.18, -0.84, false);
+  addPart(g, assets.unitBox, assets.darkMetalMat, 0.08, 0.18, 0.14, 2.18, 1.18, 0.84, false);
+  addPart(g, assets.unitBox, assets.vanHeadlightMat, 0.08, 0.14, 0.22, 2.75, 0.68, -0.56, false);
+  addPart(g, assets.unitBox, assets.vanHeadlightMat, 0.08, 0.14, 0.22, 2.75, 0.68, 0.56, false);
+  addPart(g, assets.unitBox, assets.vanTaillightMat, 0.06, 0.20, 0.14, -2.11, 0.74, -0.68, false);
+  addPart(g, assets.unitBox, assets.vanTaillightMat, 0.06, 0.20, 0.14, -2.11, 0.74, 0.68, false);
+  addPart(g, assets.unitBox, assets.brassTrimMat, 0.18, 0.08, 0.18, 1.62, 1.78, -0.45, false);
+  addPart(g, assets.unitBox, assets.brassTrimMat, 0.18, 0.08, 0.18, 1.62, 1.78, 0.45, false);
   return g;
 }

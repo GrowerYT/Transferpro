@@ -1,28 +1,46 @@
 import {
-  CLOSING_MINUTE,
-  createEmptyBuildInventory,
+  CHUNK_EXTRA_RENT_CENTS,
+  CLEANLINESS_DECAY_PER_SALE,
+  CLEANLINESS_LOW_THRESHOLD,
   EMPLOYEE_DAILY_WAGE_CENTS,
   EMPLOYEE_HIRE_COST_CENTS,
   EMPLOYEE_ROSTER_NAMES,
   FIXED_SIM_STEP_SEC,
   FIXTURES,
+  FLOOR_EXTRA_RENT_CENTS,
+  FLOOR_UNLOCK_COSTS_CENTS,
   IN_GAME_MINUTES_PER_SIM_SEC,
+  MARKETING_CAMPAIGNS,
   MAX_FRAME_DELTA_SEC,
+  MAX_OPERATING_HOUR_UPGRADES,
+  MAX_REVIEWS,
+  MAX_UNLOCKED_FLOORS,
+  MINUTES_PER_DAY,
   OPENING_MINUTE,
+  OPERATING_HOUR_UPGRADE_COSTS_CENTS,
   PLAYER_RADIUS,
   PLAYER_RESTOCK_CANCEL_REACH,
   PLAYER_RESTOCK_START_REACH,
   PRODUCT_LIST,
+  PRODUCT_UNLOCK_PACKS,
   PRODUCTS,
   RECOVERY_GRANT_AMOUNT_CENTS,
   RECOVERY_GRANT_THRESHOLD_CENTS,
+  STARTER_CHUNKS,
+  STARTER_UNLOCKED_CATEGORIES,
   STARTING_CASH_CENTS,
-  STOCKER_MAX_CARRY,
   STORE_TIERS,
+  WEATHER_LIST,
+  computeEmployeeDailyWageBreakdown,
+  computeNextChunkCostCents,
+  createEmptyBuildInventory,
+  getOperatingSchedule,
+  isStoreOpenAtMinute,
 } from './catalog';
 import {
+  buildCustomerExitPath,
   computePriceAppeal,
-  returnCustomerBasketSafely,
+  createCustomerReview,
   spawnCustomerIfReady,
   stepCustomers,
 } from './customers';
@@ -33,35 +51,38 @@ import {
 } from './employees';
 import {
   getCompatibleRacksForSku,
-  getDisplayRemainingCapacity,
   getDisplayTotalUnits,
-  getRackAvailableSkuUnits,
   getTotalStorageCapacity,
   getTotalStorageUsed,
 } from './inventory';
 import { getRefundableInTransitCents, stepSupplierOrders } from './orders';
 import {
+  addChunkToTopology,
+  addFloorToTopology,
+  chunkKey,
   createStarterTopology,
-  detectRooms,
-  expandTopology,
   findGridPath,
+  findNearestValidTile,
+  getAdjacentBuyableChunks,
   getEntranceCoords,
+  getEntranceDoorInfo,
   getFixtureCenter,
-  getFixtureDimensions,
+  isOwnedTile,
   isPointBlockedByFixture,
   isPointBlockedByInteriorWall,
   resolveActorCollisionEscape,
-  syncTileZonesFromRooms,
 } from './rooms';
 import { clampPriceCents, formatMoney, nextNickelUp, prevNickelDown, SeededRng } from './rng';
 import type {
   DailyReport,
   Employee,
   EmployeeTask,
+  MarketingCampaignId,
   OperationsAlert,
   PlacedFixture,
   PlayerTimedTask,
   ProductId,
+  ProductUnlockPackId,
   SimEvent,
   StoreState,
 } from './types';
@@ -90,6 +111,7 @@ export {
   getUnlockedCategories,
   getUnlockedCategoryProducts,
   getWarehouseOwnedItems,
+  isCategoryUnlocked,
   isProductOrderableInStore,
 } from './inventory';
 export {
@@ -114,14 +136,18 @@ export {
 } from './buildShop';
 export {
   canPlaceFixture,
+  detectAllRooms,
   detectRooms,
+  getAdjacentBuyableChunks,
   getEntranceCoords,
+  getEntranceDoorInfo,
   getFixtureCells,
   getFixtureCenter,
   getFixtureDimensions,
   getFixtureFrontTiles,
   getRoomAtTile,
   getTileZone,
+  isOwnedTile,
   setRoomZone,
   validateEdgeEdit,
   type EdgeSpec,
@@ -129,21 +155,20 @@ export {
 export { computePriceAppeal } from './customers';
 export { relocateInvalidEntitiesAfterBuild } from './employees';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 const EMPLOYEE_SHIRTS = ['#0f766e', '#047857', '#1d4ed8', '#0e7490'];
 export const PLAYER_MOVE_SPEED = 4.2;
 
 export function createInitialState(seed = 20261214): StoreState {
-  const tier = STORE_TIERS[1];
-  const topology = createStarterTopology(tier.gridWidth, tier.gridDepth);
+  const topology = createStarterTopology(); // starter chunks 4,4..5,5 -> tiles 20..29
 
-  // Verified Starter 10x10 Layout Geometry (zero blocked doors)
   const fixtures: PlacedFixture[] = [
     {
       id: 'fix-storage-ambient-1',
       type: 'storage',
-      gridX: 0,
-      gridZ: 0,
+      floor: 0,
+      gridX: 20,
+      gridZ: 20,
       rotation: 0,
       slots: [],
       storageBins: {
@@ -157,8 +182,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-storage-chilled-1',
       type: 'chilled_storage',
-      gridX: 2,
-      gridZ: 0,
+      floor: 0,
+      gridX: 22,
+      gridZ: 20,
       rotation: 0,
       slots: [],
       storageBins: {
@@ -171,8 +197,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-cooler-1',
       type: 'cooler',
-      gridX: 6,
-      gridZ: 2,
+      floor: 0,
+      gridX: 26,
+      gridZ: 22,
       rotation: 0,
       slots: [
         { skuId: 'PROD-02-01', qty: 8, reservedByCustomerQty: 0, incomingStockerQty: 0 },
@@ -185,8 +212,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-shelf-1',
       type: 'shelf',
-      gridX: 2,
-      gridZ: 3,
+      floor: 0,
+      gridX: 22,
+      gridZ: 23,
       rotation: 0,
       slots: [
         { skuId: 'PROD-01-01', qty: 8, reservedByCustomerQty: 0, incomingStockerQty: 0 },
@@ -199,8 +227,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-bakery-1',
       type: 'bakery_case',
-      gridX: 2,
-      gridZ: 6,
+      floor: 0,
+      gridX: 22,
+      gridZ: 26,
       rotation: 0,
       slots: [
         { skuId: 'PROD-05-01', qty: 6, reservedByCustomerQty: 0, incomingStockerQty: 0 },
@@ -213,8 +242,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-checkout-1',
       type: 'checkout',
-      gridX: 6,
-      gridZ: 7,
+      floor: 0,
+      gridX: 26,
+      gridZ: 27,
       rotation: 0,
       slots: [],
       storageBins: {},
@@ -225,8 +255,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-plant-1',
       type: 'plant',
-      gridX: 1,
-      gridZ: 8,
+      floor: 0,
+      gridX: 21,
+      gridZ: 28,
       rotation: 0,
       slots: [],
       storageBins: {},
@@ -237,8 +268,9 @@ export function createInitialState(seed = 20261214): StoreState {
     {
       id: 'fix-plant-2',
       type: 'plant',
-      gridX: 8,
-      gridZ: 8,
+      floor: 0,
+      gridX: 28,
+      gridZ: 28,
       rotation: 0,
       slots: [],
       storageBins: {},
@@ -259,8 +291,8 @@ export function createInitialState(seed = 20261214): StoreState {
     rngState: seed >>> 0,
     storeName: 'Sunlit Market',
     storeLevel: 1,
-    gridWidth: tier.gridWidth,
-    gridDepth: tier.gridDepth,
+    gridWidth: topology.gridWidth,
+    gridDepth: topology.gridDepth,
     cashCents: STARTING_CASH_CENTS,
     day: 1,
     minuteOfDay: OPENING_MINUTE,
@@ -271,10 +303,18 @@ export function createInitialState(seed = 20261214): StoreState {
     totalItemsSold: 0,
     grantsClaimed: 0,
     recoveryGrantUsedToday: false,
+    operatingHourUpgrades: 0,
+    activeFloor: 0,
+    unlockedCategoryIds: [...STARTER_UNLOCKED_CATEGORIES],
+    activeCampaign: null,
+    reviews: [],
+    weather: 'clear',
+    cleanliness: 100,
     topology,
     player: {
-      x: 4.8,
-      z: 6.4,
+      x: 24.8,
+      z: 26.4,
+      floor: 0,
       facingY: Math.PI,
       walkPhase: 0,
       activeTask: null,
@@ -304,30 +344,45 @@ export function createInitialState(seed = 20261214): StoreState {
   };
 }
 
-
+export function computeDailyRentTotalCents(state: StoreState): number {
+  const tier = STORE_TIERS[state.storeLevel];
+  const extraChunks = Math.max(0, (state.topology.ownedChunks?.length ?? 4) - STARTER_CHUNKS.length);
+  const extraFloors = Math.max(0, (state.topology.unlockedFloors ?? 1) - 1);
+  return (
+    tier.dailyRentCents +
+    extraChunks * CHUNK_EXTRA_RENT_CENTS +
+    extraFloors * FLOOR_EXTRA_RENT_CENTS
+  );
+}
 
 function clampPlayerBounds(state: StoreState, px: number, pz: number): { x: number; z: number } {
-  const doorCenter = Math.floor(state.gridWidth / 2);
-  const inDoorwayCorridor = px >= doorCenter - 1.1 && px <= doorCenter + 1.1;
-  const maxZ = inDoorwayCorridor ? state.gridDepth + 2.4 : state.gridDepth - PLAYER_RADIUS - 0.08;
-  const minX = PLAYER_RADIUS + 0.08;
-  const maxX = state.gridWidth - PLAYER_RADIUS - 0.08;
-  const minZ = PLAYER_RADIUS + 0.08;
-  if (pz > state.gridDepth + 0.15) {
-    return {
-      x: Math.max(-1.5, Math.min(state.gridWidth + 1.5, px)),
-      z: Math.min(state.gridDepth + 2.6, pz),
-    };
+  const pFloor = state.player.floor ?? 0;
+  const topo = state.topology;
+  if (pFloor === 0) {
+    const ent = getEntranceDoorInfo(topo);
+    const doorCenter = (ent.leftX + ent.rightX + 1) / 2;
+    const inDoorwayCorridor = px >= doorCenter - 1.1 && px <= doorCenter + 1.1 && pz >= ent.z - 0.5;
+    if (pz > ent.edgeZ + 0.15) {
+      return {
+        x: Math.max(topo.minTileX - 1.5, Math.min(topo.maxTileX + 2.5, px)),
+        z: Math.min(ent.edgeZ + 2.6, pz),
+      };
+    }
+    if (inDoorwayCorridor) {
+      return {
+        x: px,
+        z: Math.max(topo.minTileZ + PLAYER_RADIUS + 0.08, Math.min(ent.edgeZ + 2.4, pz)),
+      };
+    }
   }
   return {
-    x: Math.max(minX, Math.min(maxX, px)),
-    z: Math.max(minZ, Math.min(maxZ, pz)),
+    x: Math.max(topo.minTileX + PLAYER_RADIUS + 0.08, Math.min(topo.maxTileX + 1 - PLAYER_RADIUS - 0.08, px)),
+    z: Math.max(topo.minTileZ + PLAYER_RADIUS + 0.08, Math.min(topo.maxTileZ + 1 - PLAYER_RADIUS - 0.08, pz)),
   };
 }
 
 /**
- * Pure collision-safe player locomotion sliding cleanly along fixtures AND interior walls
- * while walking smoothly through interior doors and the front entrance.
+ * Pure collision-safe player locomotion sliding cleanly along fixtures AND interior/exterior walls.
  */
 export function movePlayer(
   state: StoreState,
@@ -345,6 +400,7 @@ export function movePlayer(
     };
   }
 
+  const pFloor = state.player.floor ?? 0;
   const clampedMag = Math.min(1, mag);
   const nx = inputX / mag;
   const nz = inputZ / mag;
@@ -356,24 +412,34 @@ export function movePlayer(
     state.fixtures,
     state.player.x,
     state.player.z,
-    PLAYER_RADIUS
+    PLAYER_RADIUS,
+    pFloor
   );
 
   let nextX = escaped.x;
   let nextZ = escaped.z;
 
+  const isSidewalkBypass = (cx: number, cz: number): boolean => {
+    if (pFloor !== 0) return false;
+    const ent = getEntranceDoorInfo(state.topology);
+    const inDoorX = cx >= ent.leftX + 0.15 && cx <= ent.rightX + 0.85;
+    return cz >= ent.edgeZ - 0.35 && cz <= ent.edgeZ + 2.6 && inDoorX;
+  };
+
   const tryX = clampPlayerBounds(state, nextX + nx * stepDist, nextZ);
   if (
-    !isPointBlockedByFixture(state.fixtures, tryX.x, nextZ, PLAYER_RADIUS) &&
-    !isPointBlockedByInteriorWall(state.topology, tryX.x, nextZ, PLAYER_RADIUS)
+    !isPointBlockedByFixture(state.fixtures, tryX.x, nextZ, PLAYER_RADIUS, pFloor) &&
+    (isSidewalkBypass(tryX.x, nextZ) ||
+      !isPointBlockedByInteriorWall(state.topology, tryX.x, nextZ, PLAYER_RADIUS, pFloor))
   ) {
     nextX = tryX.x;
   }
 
   const tryZ = clampPlayerBounds(state, nextX, nextZ + nz * stepDist);
   if (
-    !isPointBlockedByFixture(state.fixtures, nextX, tryZ.z, PLAYER_RADIUS) &&
-    !isPointBlockedByInteriorWall(state.topology, nextX, tryZ.z, PLAYER_RADIUS)
+    !isPointBlockedByFixture(state.fixtures, nextX, tryZ.z, PLAYER_RADIUS, pFloor) &&
+    (isSidewalkBypass(nextX, tryZ.z) ||
+      !isPointBlockedByInteriorWall(state.topology, nextX, tryZ.z, PLAYER_RADIUS, pFloor))
   ) {
     nextZ = tryZ.z;
   }
@@ -390,7 +456,6 @@ export function movePlayer(
     },
   };
 
-  // Hysteresis reach check: cancel active player manual task if walking beyond 2.6 tiles
   const activeTask = nextState.player.activeTask;
   if (activeTask) {
     const target = nextState.fixtures.find((f) => f.id === activeTask.fixtureId);
@@ -406,14 +471,54 @@ export function movePlayer(
   return nextState;
 }
 
+export function switchActiveFloor(
+  state: StoreState,
+  targetFloor: number,
+  options: { movePlayerToFloor?: boolean } = {}
+): StoreState {
+  const unlocked = state.topology.unlockedFloors ?? 1;
+  const clampedFloor = Math.max(0, Math.min(unlocked - 1, Math.floor(targetFloor)));
+  if (!options.movePlayerToFloor) {
+    if (state.activeFloor === clampedFloor) return state;
+    return { ...state, activeFloor: clampedFloor };
+  }
+
+  const cleaned = cancelPlayerActiveTask(state);
+  const safeTile = findNearestValidTile(
+    cleaned.topology,
+    cleaned.fixtures,
+    cleaned.player.x,
+    cleaned.player.z,
+    undefined,
+    clampedFloor
+  );
+
+  return {
+    ...cleaned,
+    activeFloor: clampedFloor,
+    player: {
+      ...cleaned.player,
+      x: safeTile.x + 0.5,
+      z: safeTile.z + 0.5,
+      floor: clampedFloor,
+      walkPhase: 0,
+      activeTask: null,
+    },
+  };
+}
+
 export function getNearbyFixture(
   state: StoreState,
   maxDistance = PLAYER_RESTOCK_START_REACH
 ): PlacedFixture | null {
+  const pFloor = state.player.floor ?? 0;
   let best: PlacedFixture | null = null;
   let bestDist = maxDistance;
   for (const f of state.fixtures) {
     if (f.type === 'plant') continue;
+    const fFloor = f.floor ?? 0;
+    const reachableOnFloor = fFloor === pFloor || (f.type === 'stairs' && fFloor + 1 === pFloor);
+    if (!reachableOnFloor) continue;
     const center = getFixtureCenter(f);
     const d = Math.hypot(center.x - state.player.x, center.z - state.player.z);
     if (d < bestDist) {
@@ -424,10 +529,6 @@ export function getNearbyFixture(
   return best;
 }
 
-/**
- * Cancels any active hands-on player timed task (restock or manual checkout),
- * cleanly releasing reserved backroom units, display incoming reservations, or held customer.
- */
 export function cancelPlayerActiveTask(state: StoreState): StoreState {
   const task = state.player.activeTask;
   if (!task) return state;
@@ -476,10 +577,6 @@ export function cancelPlayerActiveTask(state: StoreState): StoreState {
   };
 }
 
-/**
- * Starts a timed manual player restock (6m + 1m/unit, up to 4 units).
- * Atomically reserves source rack units and display incoming headroom.
- */
 export function startPlayerRestock(
   state: StoreState,
   fixtureId: string,
@@ -496,6 +593,9 @@ export function startPlayerRestock(
   if (!def.isDisplay) return { state, ok: false, error: 'Not a display fixture' };
 
   if (!options.bypassReachCheck) {
+    if ((fixture.floor ?? 0) !== (state.player.floor ?? 0)) {
+      return { state, ok: false, error: 'Move to the same floor to restock this display.' };
+    }
     const center = getFixtureCenter(fixture);
     const dist = Math.hypot(center.x - state.player.x, center.z - state.player.z);
     if (dist > PLAYER_RESTOCK_START_REACH) {
@@ -508,8 +608,6 @@ export function startPlayerRestock(
   }
 
   const slotCap = def.slotCapacity || 10;
-
-  // Pick requested slot or lowest-stock slot with compatible backroom stock that isn't full
   const candidateSlots = preferredSkuId
     ? fixture.slots.filter((s) => s.skuId === preferredSkuId)
     : [...fixture.slots].sort((a, b) => a.qty - b.qty);
@@ -521,7 +619,7 @@ export function startPlayerRestock(
     if (slot.qty >= slotCap) continue;
     const racks = getCompatibleRacksForSku(state.fixtures, slot.skuId);
     for (const rack of racks) {
-      const avail = getRackAvailableSkuUnits(rack, slot.skuId);
+      const avail = (rack.storageBins[slot.skuId] ?? 0) - (rack.reservedOutBySku[slot.skuId] ?? 0);
       if (avail > 0) {
         chosenSku = slot.skuId;
         chosenRackId = rack.id;
@@ -581,7 +679,7 @@ export function startPlayerRestock(
     sourceRackId: chosenRackId,
     units: 1,
     elapsedMinutes: 0,
-    totalMinutes: 9999, // continuous until interrupted, filled, or out of stock
+    totalMinutes: 9999,
     stepElapsedSec: 0,
     unitsStockedSoFar: 0,
   };
@@ -601,10 +699,6 @@ export function startPlayerRestock(
   };
 }
 
-/**
- * Starts a timed manual player checkout ring-up (4m + 1m/item).
- * Prevents collision with an assigned Cashier currently ringing up on the same lane.
- */
 export function startPlayerCheckout(
   state: StoreState,
   checkoutFixtureId?: string,
@@ -626,8 +720,10 @@ export function startPlayerCheckout(
 
   const lane = state.fixtures.find((f) => f.id === waiting.checkoutFixtureId);
   if (!lane) return { state, ok: false, error: 'Checkout lane not found.' };
+  if (FIXTURES[lane.type].isSelfCheckout) {
+    return { state, ok: false, error: 'Self-Checkout kiosks run automatically.' };
+  }
 
-  // Check if an employee is actively mid-ring-up on this lane
   const busyCashier = state.employees.find(
     (e) => e.targetFixtureId === lane.id && e.state === 'working' && e.targetCustomerId !== null
   );
@@ -636,6 +732,9 @@ export function startPlayerCheckout(
   }
 
   if (!options.bypassReachCheck) {
+    if ((lane.floor ?? 0) !== (state.player.floor ?? 0)) {
+      return { state, ok: false, error: 'Move to the same floor to operate this checkout.' };
+    }
     const center = getFixtureCenter(lane);
     const dist = Math.hypot(center.x - state.player.x, center.z - state.player.z);
     if (dist > PLAYER_RESTOCK_START_REACH + 0.5) {
@@ -650,7 +749,7 @@ export function startPlayerCheckout(
     fixtureId: lane.id,
     customerId: waiting.id,
     elapsedMinutes: 0,
-    totalMinutes: 4 + totalItems, // 4m base + 1m per item
+    totalMinutes: 4 + totalItems,
   };
 
   return {
@@ -713,7 +812,7 @@ export function hireEmployee(
     return {
       state,
       ok: false,
-      error: `Staff cap reached (${tier.maxEmployees}). Expand store in Operations to hire more.`,
+      error: `Staff cap reached (${tier.maxEmployees}). Upgrade Store Tier in Operations to hire more.`,
     };
   }
   if (state.cashCents < EMPLOYEE_HIRE_COST_CENTS) {
@@ -730,9 +829,17 @@ export function hireEmployee(
   const id = `emp-${state.nextEntitySeq}`;
   const shirtHex = EMPLOYEE_SHIRTS[state.employees.length % EMPLOYEE_SHIRTS.length];
 
-  // Spawn neatly in open Retail Floor space near the backroom doorway
-  const spawnX = 1.5 + (state.employees.length % 3) * 0.9;
-  const spawnZ = 2.5;
+  const ent = getEntranceDoorInfo(state.topology);
+  const spawnBaseX = ent.leftX - 2 + (state.employees.length % 3) * 0.9;
+  const spawnBaseZ = ent.z - 2;
+  const safeTile = findNearestValidTile(
+    state.topology,
+    state.fixtures,
+    spawnBaseX,
+    spawnBaseZ,
+    'retail',
+    0
+  );
 
   const employee: Employee = {
     id,
@@ -741,8 +848,9 @@ export function hireEmployee(
     resolvedTask: initialTask === 'auto' ? 'idle' : initialTask,
     dailyWageCents: EMPLOYEE_DAILY_WAGE_CENTS,
     shirtHex,
-    x: spawnX,
-    z: spawnZ,
+    x: safeTile.x + 0.5,
+    z: safeTile.z + 0.5,
+    floor: 0,
     facingY: 0,
     state: 'standing',
     path: [],
@@ -791,7 +899,6 @@ export function assignEmployeeTask(
   const nextEmployees = state.employees.map((e) => {
     if (e.id !== employeeId) return e;
     const cloned = { ...e, path: [...e.path] };
-    // Release customer if mid-checkout
     if (cloned.targetCustomerId) {
       const cust = nextCustomers.find((c) => c.id === cloned.targetCustomerId);
       if (cust && cust.state === 'checking_out') cust.state = 'queuing';
@@ -841,9 +948,13 @@ export function fireEmployee(state: StoreState, employeeId: string): StoreState 
   };
 }
 
+/**
+ * Operational Store Tier upgrade (staff cap, customer cap, spawn tempo).
+ * Decoupled from physical chunk land expansion (B333).
+ */
 export function expandStore(state: StoreState): { state: StoreState; ok: boolean; error?: string } {
   if (state.storeLevel >= 3) {
-    return { state, ok: false, error: 'Store is already at maximum size (14×14).' };
+    return { state, ok: false, error: 'Store tier is already at maximum (Flagship Emporium).' };
   }
   const nextLevel = (state.storeLevel + 1) as 2 | 3;
   const nextTier = STORE_TIERS[nextLevel];
@@ -851,32 +962,216 @@ export function expandStore(state: StoreState): { state: StoreState; ok: boolean
     return {
       state,
       ok: false,
-      error: `Need ${formatMoney(nextTier.upgradeCostCents)} to expand to ${nextTier.name}.`,
+      error: `Need ${formatMoney(nextTier.upgradeCostCents)} to upgrade to ${nextTier.name}.`,
     };
   }
-
-  const expandedTopo = expandTopology(state.topology, nextTier.gridWidth, nextTier.gridDepth);
-  const rooms = detectRooms(expandedTopo, state.fixtures);
-  const syncedTopo = syncTileZonesFromRooms(expandedTopo, rooms);
 
   return {
     ok: true,
     state: {
       ...state,
       storeLevel: nextLevel,
-      gridWidth: nextTier.gridWidth,
-      gridDepth: nextTier.gridDepth,
       cashCents: state.cashCents - nextTier.upgradeCostCents,
       todayBuildSpentCents: state.todayBuildSpentCents + nextTier.upgradeCostCents,
-      topology: syncedTopo,
     },
   };
 }
 
 /**
- * Recovery Grant anti-exploit invariant:
- * Eligible strictly when cash < $50, not used today, AND zero refundable pre-dispatch orders.
+ * B333: Purchase an orthogonally adjacent 5x5 land chunk within the 10x10 chunk world.
  */
+export function purchaseLandChunk(
+  state: StoreState,
+  cx: number,
+  cz: number
+): { state: StoreState; ok: boolean; error?: string } {
+  const key = chunkKey(cx, cz);
+  const buyable = getAdjacentBuyableChunks(state.topology);
+  if (!buyable.some((b) => b.key === key)) {
+    return {
+      state,
+      ok: false,
+      error: 'Select an adjacent unowned 5×5 plot next to your store.',
+    };
+  }
+
+  const price = computeNextChunkCostCents(state.topology.ownedChunks.length);
+  if (state.cashCents < price) {
+    return {
+      state,
+      ok: false,
+      error: `Need ${formatMoney(price)} to acquire this 5×5 plot.`,
+    };
+  }
+
+  const nextTopology = addChunkToTopology(state.topology, cx, cz);
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashCents: state.cashCents - price,
+      todayBuildSpentCents: state.todayBuildSpentCents + price,
+      gridWidth: nextTopology.gridWidth,
+      gridDepth: nextTopology.gridDepth,
+      topology: nextTopology,
+    },
+  };
+}
+
+/**
+ * B025: Unlock the next upper floor (2F then 3F), sharing the ground chunk footprint.
+ */
+export function unlockStoreFloor(
+  state: StoreState
+): { state: StoreState; ok: boolean; floor?: number; error?: string } {
+  const currFloors = state.topology.unlockedFloors ?? 1;
+  if (currFloors >= MAX_UNLOCKED_FLOORS) {
+    return { state, ok: false, error: 'All 3 floors are already unlocked.' };
+  }
+  const nextCount = (currFloors + 1) as 2 | 3;
+  const cost = FLOOR_UNLOCK_COSTS_CENTS[nextCount];
+  if (state.cashCents < cost) {
+    return {
+      state,
+      ok: false,
+      error: `Need ${formatMoney(cost)} to build Floor ${nextCount}F.`,
+    };
+  }
+
+  const nextTopology = addFloorToTopology(state.topology, nextCount);
+  return {
+    ok: true,
+    floor: nextCount - 1,
+    state: {
+      ...state,
+      cashCents: state.cashCents - cost,
+      todayBuildSpentCents: state.todayBuildSpentCents + cost,
+      topology: nextTopology,
+    },
+  };
+}
+
+/**
+ * B338: Purchase an Operating Hours extension (+1h open window, up to +6h -> 06:00–24:00).
+ */
+export function upgradeOperatingHours(
+  state: StoreState
+): { state: StoreState; ok: boolean; error?: string } {
+  const curr = state.operatingHourUpgrades ?? 0;
+  if (curr >= MAX_OPERATING_HOUR_UPGRADES) {
+    return { state, ok: false, error: 'Store is already operating at maximum 18-hour schedule.' };
+  }
+  const cost = OPERATING_HOUR_UPGRADE_COSTS_CENTS[curr];
+  if (state.cashCents < cost) {
+    return {
+      state,
+      ok: false,
+      error: `Need ${formatMoney(cost)} to extend store hours.`,
+    };
+  }
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashCents: state.cashCents - cost,
+      todayBuildSpentCents: state.todayBuildSpentCents + cost,
+      operatingHourUpgrades: curr + 1,
+    },
+  };
+}
+
+/**
+ * B336: Unlock a progressive Product Range pack with cash.
+ */
+export function unlockProductPack(
+  state: StoreState,
+  packId: ProductUnlockPackId
+): { state: StoreState; ok: boolean; error?: string } {
+  const pack = PRODUCT_UNLOCK_PACKS.find((p) => p.id === packId);
+  if (!pack) return { state, ok: false, error: 'Product pack not found.' };
+
+  const current = new Set(state.unlockedCategoryIds ?? STARTER_UNLOCKED_CATEGORIES);
+  const missing = pack.categoryIds.filter((id) => !current.has(id));
+  if (missing.length === 0) {
+    return { state, ok: false, error: `${pack.name} is already unlocked.` };
+  }
+  if (state.cashCents < pack.costCents) {
+    return {
+      state,
+      ok: false,
+      error: `Need ${formatMoney(pack.costCents)} to unlock ${pack.name}.`,
+    };
+  }
+
+  const nextUnlocked = Array.from(new Set([...current, ...pack.categoryIds]));
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashCents: state.cashCents - pack.costCents,
+      todayBuildSpentCents: state.todayBuildSpentCents + pack.costCents,
+      unlockedCategoryIds: nextUnlocked,
+    },
+  };
+}
+
+/**
+ * B013: Launch a timed marketing campaign active across open store hours.
+ */
+export function startMarketingCampaign(
+  state: StoreState,
+  campaignId: MarketingCampaignId
+): { state: StoreState; ok: boolean; error?: string } {
+  const def = MARKETING_CAMPAIGNS[campaignId];
+  if (!def) return { state, ok: false, error: 'Campaign not found.' };
+  if (state.activeCampaign) {
+    return {
+      state,
+      ok: false,
+      error: `${state.activeCampaign.name} is already running.`,
+    };
+  }
+  if (state.cashCents < def.costCents) {
+    return {
+      state,
+      ok: false,
+      error: `Need ${formatMoney(def.costCents)} to launch ${def.name}.`,
+    };
+  }
+
+  const sched = getOperatingSchedule(state.operatingHourUpgrades ?? 0);
+  const totalOpenMinutes = def.durationDays * sched.openHours * 60;
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashCents: state.cashCents - def.costCents,
+      todayBuildSpentCents: state.todayBuildSpentCents + def.costCents,
+      activeCampaign: {
+        id: def.id,
+        name: def.name,
+        startedDay: state.day,
+        remainingOpenMinutes: totalOpenMinutes,
+        totalOpenMinutes,
+        trafficMultiplier: def.trafficMultiplier,
+      },
+    },
+  };
+}
+
+/**
+ * B008: Clean store floors back to 100%.
+ */
+export function cleanStoreFloor(state: StoreState): StoreState {
+  if ((state.cleanliness ?? 100) >= 100) return state;
+  return {
+    ...state,
+    cleanliness: 100,
+  };
+}
+
 export function canClaimRecoveryGrant(state: StoreState): boolean {
   return (
     state.cashCents < RECOVERY_GRANT_THRESHOLD_CENTS &&
@@ -899,12 +1194,18 @@ export function claimRecoveryGrant(state: StoreState): { state: StoreState; ok: 
   };
 }
 
+/**
+ * Compatibility helper retained for clean day-reset calls; continuous 24h gameplay rolls over at midnight automatically.
+ */
 export function startNextDay(state: StoreState): StoreState {
   const cleaned = cancelPlayerActiveTask(state);
+  const sched = getOperatingSchedule(cleaned.operatingHourUpgrades ?? 0);
+  const ent = getEntranceDoorInfo(cleaned.topology);
   const nextEmployees = cleaned.employees.map((e, idx) => ({
     ...e,
-    x: 1.5 + (idx % 3) * 0.9,
-    z: 2.5,
+    x: ent.leftX - 1.5 + (idx % 3) * 0.9,
+    z: ent.z - 2,
+    floor: 0,
     path: [],
     state: 'standing' as const,
     targetCustomerId: null,
@@ -916,7 +1217,7 @@ export function startNextDay(state: StoreState): StoreState {
   return {
     ...cleaned,
     day: cleaned.day + 1,
-    minuteOfDay: OPENING_MINUTE,
+    minuteOfDay: sched.openMinute,
     recoveryGrantUsedToday: false,
     todayRevenueCents: 0,
     todayCogsCents: 0,
@@ -933,13 +1234,43 @@ export function startNextDay(state: StoreState): StoreState {
     employees: nextEmployees,
     player: {
       ...cleaned.player,
-      x: 4.8,
-      z: 6.4,
+      x: ent.leftX + 0.8,
+      z: ent.z - 2.6,
+      floor: 0,
       facingY: Math.PI,
       walkPhase: 0,
       activeTask: null,
     },
     spawnCooldownMinutes: 4.0,
+  };
+}
+
+/**
+ * B338: Fast-forward seamlessly through closed hours using fixed simulation steps until store opens.
+ */
+export function quickForwardToOpening(state: StoreState): { state: StoreState; events: SimEvent[] } {
+  const upgrades = state.operatingHourUpgrades ?? 0;
+  if (isStoreOpenAtMinute(state.minuteOfDay, upgrades)) {
+    return { state, events: [] };
+  }
+
+  let curr = state;
+  const collectedEvents: SimEvent[] = [];
+  const maxSteps = 5000; // Covers up to ~29 in-game hours at 1x/2x
+  const fixedDt = FIXED_SIM_STEP_SEC;
+
+  for (let i = 0; i < maxSteps; i++) {
+    if (isStoreOpenAtMinute(curr.minuteOfDay, upgrades)) break;
+    const step = stepSimulationFixed({ ...curr, speed: 2 }, fixedDt);
+    curr = step.state;
+    if (step.events.length > 0) {
+      collectedEvents.push(...step.events);
+    }
+  }
+
+  return {
+    state: { ...curr, speed: state.speed },
+    events: collectedEvents.slice(-8),
   };
 }
 
@@ -950,10 +1281,6 @@ export function stepSimulationFixed(
   prevState: StoreState,
   fixedStepSec = FIXED_SIM_STEP_SEC
 ): { state: StoreState; events: SimEvent[] } {
-  if (prevState.pendingDayReport) {
-    return { state: prevState, events: [] };
-  }
-
   const dt = fixedStepSec * prevState.speed;
   const deltaMinutes = dt * IN_GAME_MINUTES_PER_SIM_SEC;
   if (dt <= 0) return { state: prevState, events: [] };
@@ -962,19 +1289,27 @@ export function stepSimulationFixed(
   const nextSeqRef = { seq: prevState.nextEntitySeq };
   const events: SimEvent[] = [];
 
+  const upgrades = prevState.operatingHourUpgrades ?? 0;
+  const wasOpen = isStoreOpenAtMinute(prevState.minuteOfDay, upgrades);
+
   let cashCents = prevState.cashCents;
   let totalRevenueCents = prevState.totalRevenueCents;
   let totalCustomersServed = prevState.totalCustomersServed;
   let totalItemsSold = prevState.totalItemsSold;
   let todayRevenueCents = prevState.todayRevenueCents;
   let todayCogsCents = prevState.todayCogsCents;
+  let todayWholesaleSpentCents = prevState.todayWholesaleSpentCents;
+  let todayBuildSpentCents = prevState.todayBuildSpentCents;
+  let todayRefundsReceivedCents = prevState.todayRefundsReceivedCents;
   let todayCustomersServed = prevState.todayCustomersServed;
   let todayCustomersAbandoned = prevState.todayCustomersAbandoned;
   let todayItemsSold = prevState.todayItemsSold;
   let todayStockoutMisses = prevState.todayStockoutMisses;
   let storeRating = prevState.storeRating;
+  let cleanliness = prevState.cleanliness ?? 100;
+  let reviews = [...(prevState.reviews ?? [])];
 
-  // 1. Advance supplier orders (idempotent delivery into compatible racks)
+  // 1. Advance supplier orders (runs continuously across open and closed hours)
   const orderStep = stepSupplierOrders(prevState, deltaMinutes, nextSeqRef);
   events.push(...orderStep.events);
 
@@ -1031,7 +1366,6 @@ export function stepSimulationFixed(
             while (task.stepElapsedSec >= 0.5) {
               task.stepElapsedSec -= 0.5;
 
-              // Unreserve the unit being fulfilled
               if (task.sourceRackId) {
                 const r = fixtures.find((f) => f.id === task.sourceRackId);
                 if (r) {
@@ -1061,6 +1395,7 @@ export function stepSimulationFixed(
                 type: 'restock',
                 x: center.x,
                 z: center.z,
+                floor: disp.floor ?? 0,
                 label: `+1 ${PRODUCTS[slot.skuId]?.shortName ?? 'item'}`,
               });
               if (slot.qty >= slotCap) {
@@ -1068,7 +1403,6 @@ export function stepSimulationFixed(
                 break;
               }
 
-              // Check if another unit is available in storage to reserve for the next 0.5s cycle
               const nextRack = getCompatibleRacksForSku(fixtures, slot.skuId).find(
                 (r) => ((r.storageBins[slot.skuId] ?? 0) - (r.reservedOutBySku[slot.skuId] ?? 0)) > 0
               );
@@ -1107,40 +1441,54 @@ export function stepSimulationFixed(
           todayCustomersServed += 1;
           todayItemsSold += items;
           storeRating = Number(Math.min(5.0, storeRating + 0.03).toFixed(2));
+          cleanliness = Math.max(0, cleanliness - CLEANLINESS_DECAY_PER_SALE);
+          if (rng.next() < 0.6) {
+            reviews.unshift(
+              createCustomerReview(cust, 'sale_player', prevState, rng, nextSeqRef)
+            );
+          }
           cust.basket = [];
           cust.satisfied = true;
           cust.checkoutFixtureId = null;
           cust.state = 'leaving';
-          const entrance = getEntranceCoords(prevState.gridWidth, prevState.gridDepth);
-          const exitPath =
-            findGridPath(prevState.topology, fixtures, cust.x, cust.z, [entrance], {
-              retailOnly: true,
-            }) ?? [entrance];
-          exitPath.push({ x: entrance.x, z: prevState.gridDepth + 2 });
-          cust.path = exitPath;
+          cust.path = buildCustomerExitPath(prevState, fixtures, cust);
           const center = lane ? getFixtureCenter(lane) : { x: player.x, z: player.z };
           events.push({
             id: nextSeqRef.seq++,
             type: 'sale',
             x: center.x,
             z: center.z,
+            floor: lane?.floor ?? 0,
             amountCents: rev,
             label: `+${formatMoney(rev)}`,
           });
         }
+        player = { ...player, activeTask: null };
       }
-      player = { ...player, activeTask: null };
     }
   }
 
-  // 3. Advance store clock
-  const minuteOfDay = prevState.minuteOfDay + deltaMinutes;
+  // 3. Advance continuous 24h store clock
+  let minuteOfDay = prevState.minuteOfDay + deltaMinutes;
+  let day = prevState.day;
 
-  // 4. Spawn shoppers deterministically
+  // Tick marketing campaign only while open
+  let activeCampaign = prevState.activeCampaign ? { ...prevState.activeCampaign } : null;
+  if (activeCampaign && wasOpen) {
+    activeCampaign.remainingOpenMinutes = Math.max(
+      0,
+      activeCampaign.remainingOpenMinutes - deltaMinutes
+    );
+    if (activeCampaign.remainingOpenMinutes <= 0) {
+      activeCampaign = null;
+    }
+  }
+
+  // 4. Spawn shoppers deterministically during open last-entry window
   let spawnCooldownMinutes = prevState.spawnCooldownMinutes - deltaMinutes;
   if (spawnCooldownMinutes <= 0) {
     spawnCooldownMinutes = spawnCustomerIfReady(
-      { ...prevState, minuteOfDay },
+      { ...prevState, minuteOfDay: minuteOfDay % MINUTES_PER_DAY, activeCampaign, cleanliness },
       fixtures,
       customers,
       rng,
@@ -1151,13 +1499,14 @@ export function stepSimulationFixed(
 
   // 5. Update Employees
   const empStep = stepEmployees(
-    { ...prevState, minuteOfDay, player },
+    { ...prevState, minuteOfDay: minuteOfDay % MINUTES_PER_DAY, player, cleanliness },
     fixtures,
     employees,
     customers,
     receivingBuffer,
     dt,
     deltaMinutes,
+    rng,
     nextSeqRef,
     events
   );
@@ -1170,10 +1519,14 @@ export function stepSimulationFixed(
   todayCustomersServed += empStep.customersServedAdded;
   todayItemsSold += empStep.itemsSoldAdded;
   storeRating = Number(Math.max(1.0, Math.min(5.0, storeRating + empStep.ratingDelta)).toFixed(2));
+  cleanliness = Math.max(0, Math.min(100, cleanliness + empStep.cleanlinessDelta));
+  if (empStep.newReviews.length > 0) {
+    reviews = [...empStep.newReviews, ...reviews];
+  }
 
-  // 6. Update Customers
+  // 6. Update Customers (includes autonomous self_checkout ring-ups)
   const custStep = stepCustomers(
-    { ...prevState, minuteOfDay },
+    { ...prevState, minuteOfDay: minuteOfDay % MINUTES_PER_DAY, cleanliness },
     fixtures,
     customers,
     receivingBuffer,
@@ -1183,41 +1536,52 @@ export function stepSimulationFixed(
     nextSeqRef,
     events
   );
+  cashCents += custStep.revenueAddedCents;
+  totalRevenueCents += custStep.revenueAddedCents;
+  totalCustomersServed += custStep.customersServedAdded;
+  totalItemsSold += custStep.itemsSoldAdded;
+  todayRevenueCents += custStep.revenueAddedCents;
+  todayCogsCents += custStep.cogsAddedCents;
+  todayCustomersServed += custStep.customersServedAdded;
+  todayItemsSold += custStep.itemsSoldAdded;
   todayStockoutMisses += custStep.stockoutMissesAdded;
   todayCustomersAbandoned += custStep.abandonedAdded;
   storeRating = Number(Math.max(1.0, Math.min(5.0, storeRating + custStep.ratingDelta)).toFixed(2));
+  cleanliness = Math.max(0, Math.min(100, cleanliness + custStep.cleanlinessDelta));
+  if (custStep.newReviews.length > 0) {
+    reviews = [...custStep.newReviews, ...reviews];
+  }
+  reviews = reviews.slice(0, MAX_REVIEWS);
 
-  // 7. End-of-Day Closing & Settlement at 20:00 (1200m)
-  let pendingDayReport: DailyReport | null = null;
+  // 7. Continuous Midnight Rollover Settlement (00:00)
   let history = prevState.history;
   let recoveryGrantUsedToday = prevState.recoveryGrantUsedToday;
   let todayRecoveryGrantCents = prevState.todayRecoveryGrantCents;
   let grantsClaimed = prevState.grantsClaimed;
+  let weather = prevState.weather ?? 'clear';
 
-  if (minuteOfDay >= CLOSING_MINUTE) {
-    // Return every remaining unpurchased customer basket cleanly
-    for (const c of custStep.activeCustomers) {
-      if (c.basket.length > 0) {
-        returnCustomerBasketSafely(c.basket, fixtures, receivingBuffer);
-        c.basket = [];
-      }
+  if (minuteOfDay >= MINUTES_PER_DAY) {
+    minuteOfDay -= MINUTES_PER_DAY;
+
+    let baseWagesDue = 0;
+    let overtimeWagesDue = 0;
+    for (const emp of employees) {
+      const w = computeEmployeeDailyWageBreakdown(emp.dailyWageCents, upgrades);
+      baseWagesDue += w.baseWageCents;
+      overtimeWagesDue += w.overtimeWageCents;
     }
-    // Return any carried employee stock & release reservations cleanly
-    for (const e of employees) {
-      releaseEmployeeReservationsAndCargo(e, fixtures, receivingBuffer);
-    }
 
-    const tier = STORE_TIERS[prevState.storeLevel];
-    const totalWagesDue = employees.reduce((sum, e) => sum + e.dailyWageCents, 0);
-    const totalRentDue = tier.dailyRentCents;
+    const totalWagesDue = baseWagesDue + overtimeWagesDue;
+    const totalRentDue = computeDailyRentTotalCents(prevState);
 
-    // Deduct wages + rent, flooring cash at $0.00 so store can never enter unrecoverable debt
-    const wagesPaidCents = Math.min(cashCents, totalWagesDue);
-    cashCents -= wagesPaidCents;
+    const totalPaidWages = Math.min(cashCents, totalWagesDue);
+    cashCents -= totalPaidWages;
+    const basePaidCents = Math.min(totalPaidWages, baseWagesDue);
+    const overtimeWagesPaidCents = totalPaidWages - basePaidCents;
+
     const rentPaidCents = Math.min(cashCents, totalRentDue);
     cashCents -= rentPaidCents;
 
-    // Check Recovery Grant eligibility (anti-exploit: requires 0 refundable pre-dispatch orders)
     const refundableCents = orders
       .filter((o) => o.status === 'ordered' || o.status === 'processing')
       .reduce((s, o) => s + o.totalCostCents, 0);
@@ -1241,21 +1605,22 @@ export function stepSimulationFixed(
     const grossProfitCents = todayRevenueCents - todayCogsCents;
     const netProfitCents =
       todayRevenueCents -
-      prevState.todayWholesaleSpentCents -
-      wagesPaidCents -
+      todayWholesaleSpentCents -
+      totalPaidWages -
       rentPaidCents +
-      prevState.todayRefundsReceivedCents +
+      todayRefundsReceivedCents +
       todayRecoveryGrantCents;
 
     const report: DailyReport = {
-      day: prevState.day,
+      day,
       revenueCents: todayRevenueCents,
       cogsCents: todayCogsCents,
       grossProfitCents,
-      wholesaleSpentCents: prevState.todayWholesaleSpentCents,
-      buildSpentCents: prevState.todayBuildSpentCents,
-      refundsReceivedCents: prevState.todayRefundsReceivedCents,
-      wagesPaidCents,
+      wholesaleSpentCents: todayWholesaleSpentCents,
+      buildSpentCents: todayBuildSpentCents,
+      refundsReceivedCents: todayRefundsReceivedCents,
+      wagesPaidCents: totalPaidWages,
+      overtimeWagesPaidCents,
       rentPaidCents,
       recoveryGrantCents: todayRecoveryGrantCents,
       customersServed: todayCustomersServed,
@@ -1266,14 +1631,28 @@ export function stepSimulationFixed(
       endingCashCents: cashCents,
     };
 
-    pendingDayReport = report;
     history = [report, ...prevState.history].slice(0, 30);
     events.push({
       id: nextSeqRef.seq++,
       type: 'day_end',
       amountCents: netProfitCents,
-      label: `Day ${prevState.day} Complete`,
+      label: `Day ${day} Settled (${netProfitCents >= 0 ? '+' : ''}${formatMoney(netProfitCents)})`,
     });
+
+    // Advance to next day seamlessly without clearing store
+    day += 1;
+    recoveryGrantUsedToday = false;
+    todayRevenueCents = 0;
+    todayCogsCents = 0;
+    todayWholesaleSpentCents = 0;
+    todayBuildSpentCents = 0;
+    todayRefundsReceivedCents = 0;
+    todayRecoveryGrantCents = 0;
+    todayCustomersServed = 0;
+    todayCustomersAbandoned = 0;
+    todayItemsSold = 0;
+    todayStockoutMisses = 0;
+    weather = WEATHER_LIST[rng.int(0, WEATHER_LIST.length - 1)] ?? 'clear';
   }
 
   return {
@@ -1282,37 +1661,42 @@ export function stepSimulationFixed(
       ...prevState,
       rngState: rng.state,
       cashCents,
-      minuteOfDay: Math.min(CLOSING_MINUTE, minuteOfDay),
+      day,
+      minuteOfDay,
       storeRating,
+      cleanliness: Number(cleanliness.toFixed(1)),
+      weather,
+      activeCampaign,
+      reviews,
       totalRevenueCents,
       totalCustomersServed,
       totalItemsSold,
       grantsClaimed,
       recoveryGrantUsedToday,
-      player: pendingDayReport ? { ...player, activeTask: null } : player,
+      player,
       fixtures,
       receivingBuffer,
       orders,
       employees,
-      customers: pendingDayReport ? [] : custStep.activeCustomers,
+      customers: custStep.activeCustomers,
       todayRevenueCents,
       todayCogsCents,
+      todayWholesaleSpentCents,
+      todayBuildSpentCents,
+      todayRefundsReceivedCents,
       todayRecoveryGrantCents,
       todayCustomersServed,
       todayCustomersAbandoned,
       todayItemsSold,
       todayStockoutMisses,
       history,
-      pendingDayReport,
+      pendingDayReport: null,
       nextEntitySeq: nextSeqRef.seq,
       spawnCooldownMinutes,
     },
   };
 }
 
-/**
- * Fixed-step accumulator wrapper clamping raw frame delta to <= 0.25s (max 3 fixed steps/frame).
- */
 export function advanceSimulationWithAccumulator(
   state: StoreState,
   rawDtSec: number,
@@ -1330,16 +1714,12 @@ export function advanceSimulationWithAccumulator(
     curr = res.state;
     if (res.events.length > 0) allEvents.push(...res.events);
     stepsExecuted++;
-    if (curr.pendingDayReport) {
-      accumulatorRef.value = 0;
-      break;
-    }
   }
   return { state: curr, events: allEvents, stepsExecuted };
 }
 
 export function formatClock(minuteOfDay: number): string {
-  const total = Math.floor(minuteOfDay);
+  const total = Math.floor(minuteOfDay) % MINUTES_PER_DAY;
   const h24 = Math.floor(total / 60) % 24;
   const mins = total % 60;
   const suffix = h24 >= 12 ? 'PM' : 'AM';
@@ -1347,16 +1727,24 @@ export function formatClock(minuteOfDay: number): string {
   return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
 }
 
+export function formatHourMinute24(minuteOfDay: number): string {
+  if (minuteOfDay >= MINUTES_PER_DAY) return '24:00';
+  const total = Math.floor(minuteOfDay);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 export function computeOperationsAlerts(state: StoreState): OperationsAlert[] {
   const alerts: OperationsAlert[] = [];
 
-  const checkouts = state.fixtures.filter((f) => f.type === 'checkout');
+  const checkouts = state.fixtures.filter((f) => FIXTURES[f.type].isCheckout);
   if (checkouts.length === 0) {
     alerts.push({
       id: 'no-checkout',
       severity: 'critical',
-      title: 'No Checkout Lane Placed',
-      detail: 'Place a Checkout Lane in Build Mode so shoppers can complete purchases.',
+      title: 'No Checkout Placed',
+      detail: 'Place a Checkout Lane or Self-Scan Kiosk in Build Mode so shoppers can pay.',
     });
   }
 
@@ -1365,8 +1753,17 @@ export function computeOperationsAlerts(state: StoreState): OperationsAlert[] {
     alerts.push({
       id: 'blocked-staff',
       severity: 'critical',
-      title: 'Staff Cannot Reach Storage Room',
-      detail: `${blockedStaff.map((e) => e.name).join(', ')} need an unobstructed interior doorway between Storage and Retail Floor.`,
+      title: 'Staff Cannot Reach Target Room',
+      detail: `${blockedStaff.map((e) => e.name).join(', ')} need an unobstructed doorway or stairs.`,
+    });
+  }
+
+  if ((state.cleanliness ?? 100) < CLEANLINESS_LOW_THRESHOLD) {
+    alerts.push({
+      id: 'store-dirty',
+      severity: 'warning',
+      title: 'Store Floors Need Cleaning',
+      detail: `Cleanliness is ${Math.round(state.cleanliness ?? 100)}%. Clean the floor in Operations to restore full shopper traffic.`,
     });
   }
 

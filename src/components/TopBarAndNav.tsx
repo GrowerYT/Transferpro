@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  CloudRain,
+  Compass,
+  Eye,
+  EyeOff,
   FastForward,
+  Layers,
   Maximize2,
   Menu,
   Minimize2,
@@ -9,15 +17,22 @@ import {
   RotateCcw,
   Save,
   Settings,
+  SkipForward,
+  Sparkles,
   Store,
+  Sun,
   Trash2,
   Volume2,
   VolumeX,
   Wrench,
   X,
-  Compass,
 } from 'lucide-react';
-import { formatClock } from '../game/simulation';
+import {
+  CLEANLINESS_LOW_THRESHOLD,
+  getOperatingSchedule,
+  isStoreOpenAtMinute,
+} from '../game/catalog';
+import { formatClock, formatHourMinute24 } from '../game/simulation';
 import { formatMoney, formatMoneyCompact } from '../game/rng';
 import type {
   AudioSettings,
@@ -27,6 +42,7 @@ import type {
   WorkspaceMode,
 } from '../game/types';
 import type { ViewportLayout } from '../hooks/useViewportLayout';
+import { MarketEmblem } from './EditorialIcons';
 
 interface TopBarAndNavProps {
   state: StoreState;
@@ -37,11 +53,16 @@ interface TopBarAndNavProps {
   lastSavedTimeLabel: string | null;
   isFullscreen: boolean;
   fullscreenSupported: boolean;
+  dockCollapsed: boolean;
+  onToggleDock: () => void;
   onSelectWorkspace: (mode: WorkspaceMode) => void;
   onToggleSpeed: () => void;
+  onQuickForward: () => void;
+  onSwitchFloor: (floor: number) => void;
   onToggleMute: () => void;
   onUpdateAudio: (patch: Partial<AudioSettings>) => void;
   onSelectQuality: (quality: GraphicsQuality) => void;
+  onToggleWalls: () => void;
   onToggleFullscreen: () => void;
   onSaveNow: () => void;
   onReloadSaved: () => void;
@@ -59,11 +80,16 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
   lastSavedTimeLabel,
   isFullscreen,
   fullscreenSupported,
+  dockCollapsed,
+  onToggleDock,
   onSelectWorkspace,
   onToggleSpeed,
+  onQuickForward,
+  onSwitchFloor,
   onToggleMute,
   onUpdateAudio,
   onSelectQuality,
+  onToggleWalls,
   onToggleFullscreen,
   onSaveNow,
   onReloadSaved,
@@ -75,15 +101,24 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
   const [confirmAction, setConfirmAction] = useState<'reload' | 'reset' | null>(null);
 
   const isBuild = workspaceMode === 'build';
+  const isFloor = workspaceMode === 'floor';
   const activeDeliveries = state.orders.filter(
     (o) => o.status !== 'delivered' && o.status !== 'cancelled'
   ).length;
+  const upgrades = state.operatingHourUpgrades ?? 0;
+  const schedule = getOperatingSchedule(upgrades);
+  const isOpen = isStoreOpenAtMinute(state.minuteOfDay, upgrades);
+  const unlockedFloors = state.topology.unlockedFloors ?? 1;
+  const activeFloor = state.activeFloor ?? 0;
+  const cleanliness = Math.round(state.cleanliness ?? 100);
+  const weather = state.weather ?? 'clear';
 
-  const navItems: Array<{ id: WorkspaceMode; label: string; icon: React.ReactNode }> = [
-    { id: 'floor', label: 'Floor', icon: <Compass className="w-4 h-4 shrink-0" /> },
-    { id: 'build', label: 'Build', icon: <Wrench className="w-4 h-4 shrink-0" /> },
-    { id: 'store', label: 'Store', icon: <Store className="w-4 h-4 shrink-0" /> },
+  const navItems: Array<{ id: WorkspaceMode; label: string; keycap: string; icon: React.ReactNode }> = [
+    { id: 'floor', label: 'Floor', keycap: '1', icon: <Compass className="w-4 h-4 shrink-0" /> },
+    { id: 'build', label: 'Build', keycap: '2', icon: <Wrench className="w-4 h-4 shrink-0" /> },
+    { id: 'store', label: 'Store', keycap: '3', icon: <Store className="w-4 h-4 shrink-0" /> },
   ];
+  const activeNavIndex = Math.max(0, navItems.findIndex((i) => i.id === workspaceMode));
 
   const closeMenu = () => {
     setMenuOpen(false);
@@ -103,83 +138,137 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [menuOpen]);
 
+  const weatherGlyph =
+    weather === 'rain' ? (
+      <CloudRain className="w-3.5 h-3.5 text-[#2B5D73]" />
+    ) : weather === 'overcast' ? (
+      <Cloud className="w-3.5 h-3.5 text-[#64727D]" />
+    ) : (
+      <Sun className="w-3.5 h-3.5 text-[#C4963D]" />
+    );
+
   return (
     <>
-      {/* TOP BAR */}
+      {/* TOP BAR — Sleek floating 3-zone header in Floor Mode; unified hairline bar in Build/Store */}
       <header
         data-testid="top-hud-bar"
-        className={`fixed top-0 left-0 right-0 z-30 pointer-events-auto border-b transition-colors ${
-          isBuild
-            ? 'bg-[#f8fafc] border-[#cbd5e1] text-[#1e293b]'
-            : 'bg-[#fbf8f1] border-[#dfd6c5] text-[#1c2430]'
-        } ${layout.isCompactHeight ? 'px-2.5 py-1' : 'px-3 sm:px-4 py-1.5'} pt-safe`}
+        className={`fixed top-0 left-0 right-0 z-30 pointer-events-auto transition-colors ${
+          isFloor
+            ? 'px-3 sm:px-5 pt-safe pt-2 pointer-events-none'
+            : `${
+                isBuild ? 'bg-[#EFECE4]' : 'bg-[#F6F2EA]'
+              } border-b border-[rgba(24,32,38,0.10)] ${
+                layout.isCompactHeight ? 'px-2.5 py-1' : 'px-3 sm:px-4 py-1.5'
+              } pt-safe`
+        } text-[#182026]`}
       >
-        <div className="flex items-center justify-between gap-2 min-h-[44px]">
-          {/* LEFT: Compact Ledger Metrics (unboxed, tabular, single-line) */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
-            <span
-              data-testid="hud-cash"
-              className="font-mono-num font-bold text-sm sm:text-base text-[#134b3e] whitespace-nowrap shrink-0"
-              title={formatMoney(state.cashCents)}
-            >
-              {layout.isPortrait
-                ? formatMoneyCompact(state.cashCents)
-                : formatMoney(state.cashCents)}
-            </span>
-
-            <span className="text-[#a89f90] select-none shrink-0" aria-hidden="true">
-              ·
-            </span>
-
-            <span
-              data-testid="hud-clock"
-              className="font-mono-num text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0"
-            >
-              D{state.day} {formatClock(state.minuteOfDay)}
-            </span>
-
-            {isBuild ? (
-              <span
-                data-testid="hud-paused-indicator"
-                className="text-xs font-bold text-[#b45309] whitespace-nowrap shrink-0"
-              >
-                · Paused
-              </span>
+        <div
+          className={
+            isFloor
+              ? 'pointer-events-auto mx-auto max-w-6xl h-[48px] px-2.5 sm:px-3.5 rounded-xl bg-[#FDFBF6]/94 border border-[rgba(24,32,38,0.11)] shadow-[0_10px_28px_-16px_rgba(24,32,38,0.28)] flex items-center justify-between gap-2'
+              : 'flex items-center justify-between gap-2 min-h-[44px]'
+          }
+        >
+          {/* LEFT: Editorial Brand in Floor Mode | Compact Ledger Metrics in Build/Store */}
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 overflow-hidden">
+            {isFloor ? (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <MarketEmblem className="w-7 h-7 shrink-0" />
+                <div className="min-w-0 leading-none">
+                  <div className="font-display font-bold text-sm sm:text-[15px] text-[#182026] truncate">
+                    Retail Tycoon
+                  </div>
+                  {layout.isPortrait && (
+                    <div
+                      data-testid="hud-cash"
+                      className="font-mono-num text-[11px] font-semibold text-[#183C34] mt-0.5"
+                    >
+                      {formatMoneyCompact(state.cashCents)} · D{state.day} {formatClock(state.minuteOfDay)}
+                    </div>
+                  )}
+                </div>
+              </div>
             ) : (
-              <button
-                type="button"
-                onClick={onToggleSpeed}
-                aria-label={`Simulation speed ${state.speed}x, toggle speed`}
-                className="ui-btn min-h-[36px] min-w-[44px] px-2 rounded-lg border border-[#d6ccbc] bg-[#f3ede1] hover:bg-[#e8decb] text-[#1c2430] font-mono-num text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {state.speed === 2 ? (
-                  <>
-                    <FastForward className="w-3.5 h-3.5 text-[#183a34]" />
-                    2×
-                  </>
+              <>
+                <span
+                  data-testid="hud-cash"
+                  className="font-mono-num font-bold text-sm sm:text-base text-[#183C34] whitespace-nowrap shrink-0"
+                  title={formatMoney(state.cashCents)}
+                >
+                  {layout.isPortrait
+                    ? formatMoneyCompact(state.cashCents)
+                    : formatMoney(state.cashCents)}
+                </span>
+                <span className="text-[#64727D]/50 select-none shrink-0" aria-hidden="true">
+                  ·
+                </span>
+                <span
+                  data-testid="hud-clock"
+                  title={`Store Hours: ${formatHourMinute24(schedule.openMinute)}–${formatHourMinute24(schedule.closeMinute)}`}
+                  className="font-mono-num text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 text-[#182026]"
+                >
+                  D{state.day} {formatClock(state.minuteOfDay)}
+                </span>
+                <span
+                  data-testid="hud-open-status"
+                  title={`Open ${formatHourMinute24(schedule.openMinute)}–${formatHourMinute24(schedule.closeMinute)}`}
+                  className={`text-[11px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                    isOpen ? 'text-[#1E6B52]' : 'text-[#B45309]'
+                  }`}
+                >
+                  {isOpen ? 'Open' : 'Closed'}
+                </span>
+                {isBuild ? (
+                  <span
+                    data-testid="hud-paused-indicator"
+                    className="text-xs font-semibold text-[#B45309] whitespace-nowrap shrink-0"
+                  >
+                    · Paused
+                  </span>
                 ) : (
-                  <>
-                    <Play className="w-3 h-3 text-[#183a34]" />
-                    1×
-                  </>
+                  <button
+                    type="button"
+                    onClick={onToggleSpeed}
+                    aria-label={`Simulation speed ${state.speed}x, toggle speed`}
+                    className="ui-btn min-h-[34px] min-w-[44px] px-2 rounded-md border border-[rgba(24,32,38,0.14)] bg-[#FDFBF6] hover:bg-[#ECE5D7] text-[#182026] font-mono-num text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {state.speed === 2 ? (
+                      <>
+                        <FastForward className="w-3.5 h-3.5 text-[#183C34]" />
+                        2×
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3 text-[#183C34]" />
+                        1×
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
-            )}
-
-            {layout.isLandscape && !layout.isCompactHeight && activeDeliveries > 0 && (
-              <span className="text-xs font-medium text-[#b45309] whitespace-nowrap shrink-0">
-                · {activeDeliveries} in transit
-              </span>
+                {layout.isLandscape && !layout.isCompactHeight && activeDeliveries > 0 && (
+                  <span className="text-xs font-medium text-[#B45309] whitespace-nowrap shrink-0">
+                    · {activeDeliveries} in transit
+                  </span>
+                )}
+              </>
             )}
           </div>
 
-          {/* CENTER (Landscape only): Floor | Build | Store primary navigation */}
+          {/* CENTER (Landscape only): Gliding Floor | Build | Store navigation */}
           {layout.isLandscape && (
             <nav
               aria-label="Primary workspace navigation"
               data-testid="landscape-workspace-nav"
-              className="flex items-center gap-1 bg-[#ede6d8] p-1 rounded-xl shrink-0 border border-[#dfd6c5]/70"
+              className="relative grid grid-cols-3 bg-[#ECE5D7] p-0.5 rounded-lg shrink-0 border border-[rgba(24,32,38,0.08)]"
             >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-md bg-[#183C34] shadow-xs transition-transform duration-[180ms]"
+                style={{
+                  transform: `translate3d(${activeNavIndex * 100}%, 0, 0)`,
+                  transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+              />
               {navItems.map((item) => {
                 const active = workspaceMode === item.id;
                 return (
@@ -189,32 +278,41 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                     data-testid={`nav-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => onSelectWorkspace(item.id)}
-                    className={`ui-btn min-h-[38px] px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`relative z-10 min-h-[36px] px-4 rounded-md text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                       active
-                        ? 'focus-ring-light bg-[#183a34] text-[#fbf8f1] shadow-sm'
-                        : 'text-[#334155] hover:bg-[#e2d8c5]'
+                        ? 'focus-ring-light text-[#FDFBF6]'
+                        : 'text-[#44525E] hover:text-[#182026]'
                     }`}
                   >
                     {item.icon}
-                    {item.label}
+                    <span>{item.label}</span>
+                    {!layout.isTouchCoarse && !layout.isCompactHeight && (
+                      <span
+                        className={`ml-0.5 ui-keycap ${
+                          active ? 'ui-keycap-dark' : ''
+                        }`}
+                      >
+                        {item.keycap}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </nav>
           )}
 
-          {/* RIGHT: Sound, Fullscreen, Menu utilities */}
+          {/* RIGHT: Sound, Fullscreen, Menu */}
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={onToggleMute}
               aria-label={settings.audio.muted ? 'Unmute audio' : 'Mute audio'}
-              className="ui-btn min-w-[44px] min-h-[44px] rounded-xl hover:bg-[#ede6d8] text-[#1c2430] inline-flex items-center justify-center cursor-pointer shrink-0"
+              className="ui-btn min-w-[40px] min-h-[40px] rounded-lg hover:bg-[#ECE5D7] text-[#182026] inline-flex items-center justify-center cursor-pointer shrink-0"
             >
               {settings.audio.muted ? (
-                <VolumeX className="w-4 h-4 text-[#b45309]" />
+                <VolumeX className="w-4 h-4 text-[#B45309]" />
               ) : (
-                <Volume2 className="w-4 h-4 text-[#183a34]" />
+                <Volume2 className="w-4 h-4 text-[#183C34]" />
               )}
             </button>
 
@@ -223,7 +321,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                 type="button"
                 onClick={onToggleFullscreen}
                 aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                className="ui-btn min-w-[44px] min-h-[44px] rounded-xl hover:bg-[#ede6d8] text-[#1c2430] inline-flex items-center justify-center cursor-pointer shrink-0"
+                className="ui-btn min-w-[40px] min-h-[40px] rounded-lg hover:bg-[#ECE5D7] text-[#182026] inline-flex items-center justify-center cursor-pointer shrink-0"
               >
                 {isFullscreen ? (
                   <Minimize2 className="w-4 h-4" />
@@ -242,10 +340,10 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                 setMenuOpen((v) => !v);
                 setConfirmAction(null);
               }}
-              className={`ui-btn min-w-[44px] min-h-[44px] px-2.5 rounded-xl font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`ui-btn min-w-[42px] min-h-[40px] px-2.5 rounded-lg font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 border ${
                 menuOpen
-                  ? 'focus-ring-light bg-[#183a34] text-[#fbf8f1] shadow-sm'
-                  : 'bg-[#ede6d8] hover:bg-[#e2d8c5] text-[#1c2430]'
+                  ? 'focus-ring-light bg-[#183C34] text-[#FDFBF6] border-[#183C34]'
+                  : 'bg-[#FDFBF6] hover:bg-[#ECE5D7] text-[#182026] border-[rgba(24,32,38,0.12)]'
               }`}
             >
               <Menu className="w-4 h-4 shrink-0" />
@@ -255,15 +353,192 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
         </div>
       </header>
 
+      {/* LIVE FLOOR MODE: COLLAPSIBLE EDITORIAL BOTTOM DOCK (H Zen Toggle) */}
+      {isFloor && layout.isLandscape && (
+        <div
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-1.5 pb-safe max-w-[96vw]"
+          data-testid="floor-bottom-dock-wrap"
+        >
+          <button
+            type="button"
+            data-testid="floor-dock-toggle"
+            aria-expanded={!dockCollapsed}
+            onClick={onToggleDock}
+            title="Toggle bottom control dock (H)"
+            className="pointer-events-auto ui-btn min-h-[26px] px-2.5 rounded-full bg-[#FDFBF6]/92 hover:bg-[#ECE5D7] border border-[rgba(24,32,38,0.12)] text-[11px] font-medium text-[#44525E] inline-flex items-center gap-1 shadow-xs cursor-pointer"
+          >
+            {dockCollapsed ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>Show Dock</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Hide Dock</span>
+              </>
+            )}
+            {!layout.isTouchCoarse && <span className="ui-keycap scale-90">H</span>}
+          </button>
+
+          <div
+            data-testid="floor-bottom-dock"
+            aria-hidden={dockCollapsed}
+            className={`transition-all duration-[220ms] ${
+              dockCollapsed
+                ? 'opacity-0 translate-y-4 pointer-events-none'
+                : 'opacity-100 translate-y-0 pointer-events-auto'
+            }`}
+            style={{ transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
+          >
+            <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#FDFBF6]/95 border border-[rgba(24,32,38,0.12)] shadow-[0_14px_34px_-18px_rgba(24,32,38,0.34)] whitespace-nowrap">
+              <span
+                data-testid="hud-cash"
+                className="font-mono-num font-bold text-sm sm:text-[15px] text-[#183C34]"
+                title={formatMoney(state.cashCents)}
+              >
+                {formatMoney(state.cashCents)}
+              </span>
+
+              <span className="h-4 w-px bg-[rgba(24,32,38,0.12)]" aria-hidden="true" />
+
+              <span
+                data-testid="hud-clock"
+                title={`Store Hours: ${formatHourMinute24(schedule.openMinute)}–${formatHourMinute24(schedule.closeMinute)}`}
+                className="font-mono-num text-xs font-semibold text-[#182026]"
+              >
+                D{state.day} {formatClock(state.minuteOfDay)}
+              </span>
+
+              <span
+                data-testid="hud-open-status"
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  isOpen ? 'text-[#1E6B52]' : 'text-[#B45309]'
+                }`}
+              >
+                {isOpen ? 'Open' : 'Closed'}
+              </span>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onToggleSpeed}
+                  aria-label={`Simulation speed ${state.speed}x, toggle speed`}
+                  className="ui-btn min-h-[34px] min-w-[46px] px-2 rounded-md border border-[rgba(24,32,38,0.14)] bg-[#F6F2EA] hover:bg-[#ECE5D7] text-[#182026] font-mono-num text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  {state.speed === 2 ? (
+                    <>
+                      <FastForward className="w-3.5 h-3.5 text-[#183C34]" />
+                      2×
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3 h-3 text-[#183C34]" />
+                      1×
+                    </>
+                  )}
+                </button>
+
+                {!isOpen && (
+                  <button
+                    type="button"
+                    data-testid="hud-quick-forward"
+                    onClick={onQuickForward}
+                    title={`Fast-forward to ${formatHourMinute24(schedule.openMinute)} opening`}
+                    className="ui-btn min-h-[34px] px-2.5 rounded-md border border-[#C4963D]/60 bg-[#FAF1DE] hover:bg-[#F3E2BC] text-[#8A5A0A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                    <span>Open</span>
+                  </button>
+                )}
+              </div>
+
+              {unlockedFloors > 1 && (
+                <>
+                  <span className="h-4 w-px bg-[rgba(24,32,38,0.12)]" aria-hidden="true" />
+                  <div
+                    data-testid="hud-floor-switcher"
+                    aria-label="Active store floor"
+                    className="flex items-center gap-0.5 bg-[#ECE5D7] p-0.5 rounded-md"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-[#64727D] ml-1 mr-0.5 shrink-0" />
+                    {Array.from({ length: unlockedFloors }).map((_, fIdx) => {
+                      const active = activeFloor === fIdx;
+                      return (
+                        <button
+                          key={fIdx}
+                          type="button"
+                          data-testid={`hud-floor-${fIdx + 1}f`}
+                          onClick={() => onSwitchFloor(fIdx)}
+                          className={`min-h-[28px] px-2 rounded text-[11px] font-mono-num font-bold cursor-pointer ${
+                            active
+                              ? 'bg-[#183C34] text-[#FDFBF6]'
+                              : 'text-[#44525E] hover:bg-[#FDFBF6]/60'
+                          }`}
+                        >
+                          {fIdx + 1}F
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              <span className="h-4 w-px bg-[rgba(24,32,38,0.12)]" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={onToggleWalls}
+                title={settings.wallsVisible ? 'Hide interior & exterior walls' : 'Show walls'}
+                className={`ui-btn min-h-[34px] px-2 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer border ${
+                  settings.wallsVisible
+                    ? 'bg-[#F6F2EA] border-[rgba(24,32,38,0.14)] text-[#182026]'
+                    : 'bg-[#FAF1DE] border-[#C4963D]/55 text-[#8A5A0A]'
+                }`}
+              >
+                {settings.wallsVisible ? (
+                  <Eye className="w-3.5 h-3.5 text-[#183C34]" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+                <span>Walls</span>
+              </button>
+
+              <span
+                title={`Weather: ${weather}`}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#44525E] capitalize"
+              >
+                {weatherGlyph}
+                <span>{weather}</span>
+              </span>
+
+              {cleanliness < CLEANLINESS_LOW_THRESHOLD && (
+                <span
+                  title={`Store cleanliness ${cleanliness}% — clean floors in Store Expand`}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309] font-mono-num"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {cleanliness}%
+                </span>
+              )}
+
+              {activeDeliveries > 0 && (
+                <span className="text-xs font-medium text-[#B45309] font-mono-num">
+                  {activeDeliveries} transit
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* PORTRAIT BOTTOM THUMB-ZONE PRIMARY NAVIGATION BAR */}
       {layout.isPortrait && (
         <nav
           aria-label="Primary workspace navigation"
           data-testid="portrait-workspace-nav"
-          className={`fixed bottom-0 left-0 right-0 z-30 pointer-events-auto border-t pb-safe ${
-            isBuild
-              ? 'bg-[#f8fafc] border-[#cbd5e1]'
-              : 'bg-[#fbf8f1] border-[#dfd6c5]'
+          className={`fixed bottom-0 left-0 right-0 z-30 pointer-events-auto border-t border-[rgba(24,32,38,0.12)] pb-safe ${
+            isBuild ? 'bg-[#EFECE4]' : 'bg-[#FDFBF6]'
           }`}
         >
           <div className="grid grid-cols-3 gap-1.5 px-2.5 pt-1.5 pb-1">
@@ -276,10 +551,10 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                   data-testid={`nav-${item.id}`}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => onSelectWorkspace(item.id)}
-                  className={`ui-btn min-h-[46px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  className={`ui-btn min-h-[46px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'focus-ring-light bg-[#183a34] text-[#fbf8f1] shadow-sm'
-                      : 'bg-[#ede6d8]/80 text-[#2b3746] hover:bg-[#e5dccb]'
+                      ? 'focus-ring-light bg-[#183C34] text-[#FDFBF6] shadow-xs'
+                      : 'bg-[#ECE5D7]/80 text-[#44525E] hover:bg-[#ECE5D7]'
                   }`}
                 >
                   {item.icon}
@@ -291,23 +566,23 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
         </nav>
       )}
 
-      {/* COMPACT MENU MODAL (Save/Reload/Reset, Audio Mixer, Graphics Quality, Pause) */}
+      {/* EDITORIAL STORE MENU MODAL */}
       {menuOpen && (
         <div
-          className="ui-anim-backdrop fixed inset-0 z-50 bg-[#18222d]/45 flex items-start justify-end p-3 sm:p-4 pt-16"
+          className="ui-anim-backdrop fixed inset-0 z-50 bg-[#182026]/42 flex items-start justify-end p-3 sm:p-4 pt-16"
           role="dialog"
           aria-modal="true"
           aria-label="Store menu and settings"
           onClick={closeMenu}
         >
           <div
-            className="ui-anim-scale w-full max-w-sm bg-[#fbf8f1] border border-[#d6ccbc] rounded-2xl shadow-2xl overflow-hidden max-h-[82vh] flex flex-col"
+            className="ui-anim-scale w-full max-w-sm bg-[#FDFBF6] border border-[rgba(24,32,38,0.14)] rounded-xl shadow-2xl overflow-hidden max-h-[82vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-4 py-3 border-b border-[#e5ddd0]">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[rgba(24,32,38,0.10)]">
               <div className="flex items-center gap-2">
-                <Settings className="w-4 h-4 text-[#183a34]" />
-                <h2 className="font-display text-lg font-bold text-[#1c2430]">
+                <Settings className="w-4 h-4 text-[#183C34]" />
+                <h2 className="font-display text-lg font-bold text-[#182026]">
                   Store Menu
                 </h2>
               </div>
@@ -315,20 +590,19 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                 type="button"
                 aria-label="Close store menu"
                 onClick={closeMenu}
-                className="min-w-[40px] min-h-[40px] rounded-lg hover:bg-[#ede6d8] inline-flex items-center justify-center cursor-pointer"
+                className="min-w-[38px] min-h-[38px] rounded-md hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
               >
-                <X className="w-4 h-4 text-[#475569]" />
+                <X className="w-4 h-4 text-[#44525E]" />
               </button>
             </div>
 
             <div className="p-4 space-y-4 overflow-y-auto drawer-scroll">
-              {/* Save / Persistence */}
               <section className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#556373]">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64727D]">
                     Offline Save
                   </h3>
-                  <span className="font-mono-num text-[11px] text-[#64748b]">
+                  <span className="font-mono-num text-[11px] text-[#64727D]">
                     {lastSavedTimeLabel ? `Saved ${lastSavedTimeLabel}` : 'Not saved yet'}
                   </span>
                 </div>
@@ -341,15 +615,15 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                       onSaveNow();
                       setConfirmAction(null);
                     }}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#183a34] hover:bg-[#132f2a] text-[#fbf8f1] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="ui-btn min-h-[44px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Save className="w-4 h-4" />
                     Save Now
                   </button>
 
                   {confirmAction === 'reload' ? (
-                    <div className="p-2.5 rounded-xl bg-[#fef3c7] border border-[#f59e0b]/40 space-y-2">
-                      <p className="text-xs text-[#78350f] font-medium">
+                    <div className="p-2.5 rounded-lg bg-[#FAF1DE] border border-[#C4963D]/40 space-y-2">
+                      <p className="text-xs text-[#6A450A] font-medium">
                         Reload last saved store? Unsaved changes since last save will be lost.
                       </p>
                       <div className="grid grid-cols-2 gap-2">
@@ -359,14 +633,14 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                             onReloadSaved();
                             closeMenu();
                           }}
-                          className="min-h-[40px] rounded-lg bg-[#b45309] text-white text-xs font-semibold cursor-pointer"
+                          className="min-h-[40px] rounded-md bg-[#B45309] text-white text-xs font-semibold cursor-pointer"
                         >
                           Confirm Reload
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmAction(null)}
-                          className="min-h-[40px] rounded-lg bg-white border border-[#d6ccbc] text-[#1c2430] text-xs font-semibold cursor-pointer"
+                          className="min-h-[40px] rounded-md bg-[#FDFBF6] border border-[rgba(24,32,38,0.14)] text-[#182026] text-xs font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -376,7 +650,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmAction('reload')}
-                      className="min-h-[44px] px-3 rounded-xl bg-[#ede6d8] hover:bg-[#e1d8c6] text-[#1c2430] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                      className="ui-btn min-h-[44px] px-3 rounded-lg bg-[#ECE5D7] hover:bg-[#E1D8C5] text-[#182026] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4" />
                       Reload Saved Store
@@ -384,9 +658,9 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                   )}
 
                   {confirmAction === 'reset' ? (
-                    <div className="p-2.5 rounded-xl bg-[#fee2e2] border border-[#ef4444]/40 space-y-2">
-                      <p className="text-xs text-[#991b1b] font-medium">
-                        Start a brand-new Day 1 store? Current v2 progress will be cleared (legacy v1 backup stays intact).
+                    <div className="p-2.5 rounded-lg bg-[#FBEAE7] border border-[#B42318]/35 space-y-2">
+                      <p className="text-xs text-[#8D1B12] font-medium">
+                        Start a brand-new Day 1 store? Current store progress will be cleared.
                       </p>
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -396,14 +670,14 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                             onResetNewStore();
                             closeMenu();
                           }}
-                          className="min-h-[40px] rounded-lg bg-[#b91c1c] text-white text-xs font-semibold cursor-pointer"
+                          className="min-h-[40px] rounded-md bg-[#B42318] text-white text-xs font-semibold cursor-pointer"
                         >
                           Reset Store
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmAction(null)}
-                          className="min-h-[40px] rounded-lg bg-white border border-[#d6ccbc] text-[#1c2430] text-xs font-semibold cursor-pointer"
+                          className="min-h-[40px] rounded-md bg-[#FDFBF6] border border-[rgba(24,32,38,0.14)] text-[#182026] text-xs font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -413,7 +687,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmAction('reset')}
-                      className="min-h-[44px] px-3 rounded-xl border border-[#e5c7c7] bg-white hover:bg-[#fef2f2] text-[#b91c1c] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                      className="ui-btn min-h-[44px] px-3 rounded-lg border border-[#B42318]/28 bg-[#FDFBF6] hover:bg-[#FBEAE7] text-[#B42318] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                       New Store / Reset
@@ -422,16 +696,15 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                 </div>
               </section>
 
-              {/* Audio Mixer */}
-              <section className="space-y-2.5 pt-3 border-t border-[#e5ddd0]">
+              <section className="space-y-2.5 pt-3 border-t border-[rgba(24,32,38,0.10)]">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#556373]">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64727D]">
                     Audio Mixer
                   </h3>
                   <button
                     type="button"
                     onClick={onToggleMute}
-                    className="text-xs font-semibold text-[#183a34] underline cursor-pointer"
+                    className="text-xs font-semibold text-[#183C34] underline cursor-pointer"
                   >
                     {settings.audio.muted ? 'Unmute All' : 'Mute All'}
                   </button>
@@ -445,7 +718,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                   ] as const
                 ).map((ch) => (
                   <label key={ch.key} className="block space-y-1">
-                    <div className="flex justify-between text-xs font-medium text-[#334155]">
+                    <div className="flex justify-between text-xs font-medium text-[#44525E]">
                       <span>{ch.label}</span>
                       <span className="font-mono-num">{settings.audio[ch.key]}%</span>
                     </div>
@@ -463,13 +736,12 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                 ))}
               </section>
 
-              {/* Graphics Quality */}
-              <section className="space-y-2 pt-3 border-t border-[#e5ddd0]">
+              <section className="space-y-2 pt-3 border-t border-[rgba(24,32,38,0.10)]">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#556373]">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64727D]">
                     3D Graphics Quality
                   </h3>
-                  <span className="text-[11px] text-[#64748b]">
+                  <span className="text-[11px] font-mono-num text-[#64727D]">
                     Auto: {recommendedQuality.toUpperCase()}
                   </span>
                 </div>
@@ -481,29 +753,46 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                         key={q}
                         type="button"
                         onClick={() => onSelectQuality(q)}
-                        className={`ui-btn min-h-[42px] rounded-xl text-xs font-semibold capitalize cursor-pointer border ${
+                        className={`ui-btn min-h-[40px] rounded-lg text-xs font-semibold capitalize cursor-pointer border ${
                           active
-                            ? 'focus-ring-light bg-[#183a34] text-[#fbf8f1] border-[#183a34] shadow-xs'
-                            : 'bg-white text-[#334155] border-[#d6ccbc] hover:bg-[#f3ede1]'
+                            ? 'focus-ring-light bg-[#183C34] text-[#FDFBF6] border-[#183C34]'
+                            : 'bg-[#F6F2EA] text-[#44525E] border-[rgba(24,32,38,0.12)] hover:bg-[#ECE5D7]'
                         }`}
                       >
                         {q}
-                        {q === recommendedQuality ? ' ★' : ''}
                       </button>
                     );
                   })}
                 </div>
+                <button
+                  type="button"
+                  data-testid="menu-walls-toggle"
+                  aria-pressed={!settings.wallsVisible}
+                  onClick={onToggleWalls}
+                  className="ui-btn w-full min-h-[42px] px-3 rounded-lg border border-[rgba(24,32,38,0.12)] bg-[#F6F2EA] hover:bg-[#ECE5D7] text-[#182026] text-xs font-semibold flex items-center justify-between cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {settings.wallsVisible ? (
+                      <Eye className="w-4 h-4 text-[#183C34]" />
+                    ) : (
+                      <EyeOff className="w-4 h-4 text-[#B45309]" />
+                    )}
+                    Live View Walls
+                  </span>
+                  <span className="font-mono-num text-[11px] font-bold text-[#183C34]">
+                    {settings.wallsVisible ? 'Visible' : 'Hidden'}
+                  </span>
+                </button>
               </section>
 
-              {/* Pause / Title */}
-              <section className="grid grid-cols-2 gap-2 pt-3 border-t border-[#e5ddd0]">
+              <section className="grid grid-cols-2 gap-2 pt-3 border-t border-[rgba(24,32,38,0.10)]">
                 <button
                   type="button"
                   onClick={() => {
                     closeMenu();
                     onPauseGame();
                   }}
-                  className="ui-btn min-h-[44px] rounded-xl bg-[#ede6d8] hover:bg-[#e1d8c6] text-[#1c2430] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="ui-btn min-h-[44px] rounded-lg bg-[#ECE5D7] hover:bg-[#E1D8C5] text-[#182026] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Pause className="w-3.5 h-3.5" />
                   Pause Game
@@ -514,7 +803,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                     closeMenu();
                     onReturnTitle();
                   }}
-                  className="ui-btn min-h-[44px] rounded-xl border border-[#d6ccbc] bg-white hover:bg-[#f3ede1] text-[#475569] text-xs font-semibold cursor-pointer"
+                  className="ui-btn min-h-[44px] rounded-lg border border-[rgba(24,32,38,0.12)] bg-[#FDFBF6] hover:bg-[#ECE5D7] text-[#44525E] text-xs font-semibold cursor-pointer"
                 >
                   Title Screen
                 </button>
