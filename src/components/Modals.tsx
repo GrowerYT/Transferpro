@@ -169,7 +169,7 @@ export const DayReportModal: React.FC<DayReportModalProps> = ({
         </div>
 
         {grantEligible && (
-          <div className="mb-4 p-3 rounded-lg bg-[#F6EEE0] border-l-2 border-[#C4963D]">
+          <div className="mb-4 p-3 rounded-lg bg-[#F6EEE0] border border-[#DFC79A]">
             <div className="text-xs font-bold text-[#92400E] mb-1">
               Cash Low — Small Business Recovery Ready
             </div>

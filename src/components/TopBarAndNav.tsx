@@ -212,7 +212,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
                 <span
                   data-testid="hud-open-status"
                   title={`Open ${formatHourMinute24(schedule.openMinute)}–${formatHourMinute24(schedule.closeMinute)}`}
-                  className={`text-[11px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
+                  className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
                     isOpen ? 'text-[#1E6B52]' : 'text-[#B45309]'
                   }`}
                 >
@@ -365,7 +365,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
             aria-expanded={!dockCollapsed}
             onClick={onToggleDock}
             title="Toggle bottom control dock (H)"
-            className="pointer-events-auto ui-btn min-h-[26px] px-2.5 rounded-full bg-[#FDFBF6]/92 hover:bg-[#ECE5D7] border border-[rgba(24,32,38,0.12)] text-[11px] font-medium text-[#44525E] inline-flex items-center gap-1 shadow-xs cursor-pointer"
+            className="pointer-events-auto ui-btn min-h-[26px] px-2.5 rounded-lg bg-[#FDFBF6]/94 hover:bg-[#ECE5D7] border border-[rgba(24,32,38,0.12)] text-[11px] font-medium text-[#44525E] inline-flex items-center gap-1 shadow-xs cursor-pointer"
           >
             {dockCollapsed ? (
               <>
@@ -412,7 +412,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
 
               <span
                 data-testid="hud-open-status"
-                className={`text-[11px] font-bold uppercase tracking-wider ${
+                className={`text-[11px] font-semibold ${
                   isOpen ? 'text-[#1E6B52]' : 'text-[#B45309]'
                 }`}
               >
@@ -599,7 +599,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
             <div className="p-4 space-y-4 overflow-y-auto drawer-scroll">
               <section className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64727D]">
+                  <h3 className="text-xs font-semibold text-[#64727D]">
                     Offline Save
                   </h3>
                   <span className="font-mono-num text-[11px] text-[#64727D]">
@@ -698,7 +698,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
 
               <section className="space-y-2.5 pt-3 border-t border-[rgba(24,32,38,0.10)]">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64727D]">
+                  <h3 className="text-xs font-semibold text-[#64727D]">
                     Audio Mixer
                   </h3>
                   <button
@@ -738,7 +738,7 @@ export const TopBarAndNav: React.FC<TopBarAndNavProps> = ({
 
               <section className="space-y-2 pt-3 border-t border-[rgba(24,32,38,0.10)]">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64727D]">
+                  <h3 className="text-xs font-semibold text-[#64727D]">
                     3D Graphics Quality
                   </h3>
                   <span className="text-[11px] font-mono-num text-[#64727D]">

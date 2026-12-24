@@ -203,6 +203,39 @@
   }
 }
 
+@keyframes ui-slide-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ui-slide-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ui-drawer-right {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 @keyframes ui-toast-in {
   from {
     opacity: 0;
@@ -235,12 +268,31 @@
   animation: ui-slide-up-sheet var(--dur-panel) var(--ease-editorial) both;
 }
 
+.ui-anim-slide-forward {
+  animation: ui-slide-forward 210ms var(--ease-editorial) both;
+}
+
+.ui-anim-slide-back {
+  animation: ui-slide-back 210ms var(--ease-editorial) both;
+}
+
+.ui-anim-drawer-right {
+  animation: ui-drawer-right 220ms var(--ease-editorial) both;
+}
+
 .ui-anim-toast {
   animation: ui-toast-in var(--dur-control) var(--ease-editorial) both;
 }
 
 .ui-anim-backdrop {
   animation: ui-backdrop-in var(--dur-control) ease-out both;
+}
+
+/* Silky GPU-composited scaleX gauge bar */
+.ui-gauge-fill {
+  transform-origin: left center;
+  transition: transform 300ms var(--ease-editorial), background-color 220ms var(--ease-editorial);
+  will-change: transform;
 }
 
 /* Range Slider Refinement */
@@ -269,13 +321,17 @@
   .ui-anim-fade-up,
   .ui-anim-scale,
   .ui-anim-sheet,
+  .ui-anim-slide-forward,
+  .ui-anim-slide-back,
+  .ui-anim-drawer-right,
   .ui-anim-toast,
   .ui-anim-backdrop {
     animation: none !important;
   }
 
   .ui-btn,
-  .ui-card-interactive {
+  .ui-card-interactive,
+  .ui-gauge-fill {
     transition-duration: 0.01ms !important;
   }
 

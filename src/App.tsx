@@ -142,6 +142,9 @@ export function App() {
       graphicsOverridden: false,
       wallsVisible: true,
       dockCollapsed: false,
+      buildPaletteCollapsed: false,
+      warehouseCapacityExpanded: false,
+      floorInspectorCollapsed: false,
       audio: {
         muted: false,
         master: 80,
@@ -902,6 +905,30 @@ export function App() {
     retailAudio.playTap();
   }, []);
 
+  const handleToggleFloorInspectorCollapse = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      floorInspectorCollapsed: !prev.floorInspectorCollapsed,
+    }));
+    retailAudio.playTap();
+  }, []);
+
+  const handleToggleBuildPaletteCollapse = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      buildPaletteCollapsed: !prev.buildPaletteCollapsed,
+    }));
+    retailAudio.playTap();
+  }, []);
+
+  const handleToggleWarehouseCapacity = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      warehouseCapacityExpanded: !prev.warehouseCapacityExpanded,
+    }));
+    retailAudio.playTap();
+  }, []);
+
   const handleSetBuildGhostView = useCallback((enabled: boolean) => {
     setBuildGhostView(enabled);
     if (enabled) {
@@ -1052,6 +1079,8 @@ export function App() {
             state={storeState}
             selectedTarget={selectedTarget}
             layout={layout}
+            collapsed={Boolean(settings.floorInspectorCollapsed)}
+            onToggleCollapse={handleToggleFloorInspectorCollapse}
             onClose={() => setSelectedTarget(null)}
             onAssignDisplaySku={handleAssignDisplaySku}
             onClearDisplaySlot={handleClearDisplaySlot}
@@ -1182,6 +1211,8 @@ export function App() {
         <BuildModeView
           state={storeState}
           layout={layout}
+          paletteCollapsed={Boolean(settings.buildPaletteCollapsed)}
+          onTogglePaletteCollapse={handleToggleBuildPaletteCollapse}
           ghostView={buildGhostView}
           ghostWallsVisible={ghostWallsVisible}
           onSetGhostView={handleSetBuildGhostView}
@@ -1204,6 +1235,8 @@ export function App() {
           state={storeState}
           layout={layout}
           initialSection={storeInitialSection}
+          warehouseCapacityExpanded={Boolean(settings.warehouseCapacityExpanded)}
+          onToggleWarehouseCapacity={handleToggleWarehouseCapacity}
           onStepPrice={(skuId, dir) =>
             commitState(stepProductPriceNickel(stateRef.current, skuId, dir))
           }

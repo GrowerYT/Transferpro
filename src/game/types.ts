@@ -143,6 +143,9 @@ export interface UserSettings {
   graphicsOverridden: boolean;
   wallsVisible: boolean;
   dockCollapsed?: boolean;
+  buildPaletteCollapsed?: boolean;
+  warehouseCapacityExpanded?: boolean;
+  floorInspectorCollapsed?: boolean;
   audio: AudioSettings;
 }
 

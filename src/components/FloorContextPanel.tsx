@@ -5,6 +5,8 @@ import {
   ArrowUp,
   Boxes,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   PackagePlus,
   Plus,
   ShoppingCart,
@@ -180,6 +182,8 @@ interface FloorContextPanelProps {
   onSwitchFloor: (floor: number) => void;
   onOpenStoreStock: () => void;
   onQuickBuySku: (skuId: ProductId) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
@@ -195,7 +199,13 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
   onSwitchFloor,
   onOpenStoreStock,
   onQuickBuySku,
+  collapsed,
+  onToggleCollapse,
 }) => {
+  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const isCollapsed = collapsed ?? localCollapsed;
+  const toggleCollapse = onToggleCollapse ?? (() => setLocalCollapsed((v) => !v));
+
   // Empty tile index tapped -> opens Inventory Storage assignable picker
   const [activeEmptyTileIdx, setActiveEmptyTileIdx] = useState<number | null>(null);
   // Assigned tile index tapped once -> highlighted; tapped twice -> removes product
@@ -280,23 +290,36 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                 {selectedEmployee.name}
               </h3>
               <p className="text-[11px] text-[#596066] truncate">
-                {empStateLabel[selectedEmployee.state]}
+                {isCollapsed ? `${selectedEmployee.assignedTask} · Lv. ${selectedEmployee.level || 1}` : empStateLabel[selectedEmployee.state]}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label="Close inspector"
-            onClick={onClose}
-            className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4 text-[#596066]" />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              data-testid="floor-inspector-collapse"
+              aria-expanded={!isCollapsed}
+              aria-label={isCollapsed ? 'Expand inspector' : 'Collapse inspector'}
+              onClick={toggleCollapse}
+              className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
+            >
+              {isCollapsed ? <ChevronDown className="w-4 h-4 text-[#596066]" /> : <ChevronUp className="w-4 h-4 text-[#596066]" />}
+            </button>
+            <button
+              type="button"
+              aria-label="Close inspector"
+              onClick={onClose}
+              className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4 text-[#596066]" />
+            </button>
+          </div>
         </div>
 
+        {!isCollapsed && (
         <div className="p-3 space-y-2.5 overflow-y-auto drawer-scroll">
           {selectedEmployee.state === 'blocked_idle' && (
-            <div className="p-2.5 rounded-lg bg-[#FDF2F2] border-l-2 border-[#B42318] text-xs text-[#912018] flex gap-2">
+            <div className="p-2.5 rounded-lg bg-[#FBECEB] border border-[#E9BDB9] text-xs text-[#8C1D18] flex gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>Needs an open interior door to Storage Room.</span>
             </div>
@@ -326,7 +349,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                   <>
                     <div className="h-1.5 rounded-full bg-[#E4DDD0] overflow-hidden">
                       <div
-                        className="h-full bg-[#183C34] origin-left transition-transform duration-300"
+                        className="h-full bg-[#183C34] ui-gauge-fill"
                         style={{ transform: `scaleX(${Math.max(0, Math.min(1, levelInfo.progressPct / 100))})` }}
                       />
                     </div>
@@ -366,6 +389,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
             })}
           </div>
         </div>
+        )}
       </aside>
     );
   }
@@ -399,8 +423,8 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
       aria-label={`${def.name} inspector`}
       className={containerClasses}
     >
-      {/* Compact Header */}
-      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#E4DDD0]">
+      {/* Compact Sticky Header */}
+      <div className={`flex items-center justify-between px-3.5 py-2.5 ${isCollapsed ? '' : 'border-b border-[#E4DDD0]'}`}>
         <div className="flex items-baseline gap-2 min-w-0">
           <h3 className="font-display font-bold text-sm text-[#1A1F24] truncate">
             {def.shortName}
@@ -410,24 +434,42 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
               {displayTotal}/{def.capacity}
             </span>
           )}
+          {def.isStorage && (
+            <span className="font-mono-num text-xs font-bold text-[#183C34] shrink-0">
+              {getRackUsedUnits(selectedFixture)}/{def.capacity}
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          aria-label="Close inspector"
-          onClick={onClose}
-          className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4 text-[#596066]" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            data-testid="floor-inspector-collapse"
+            aria-expanded={!isCollapsed}
+            aria-label={isCollapsed ? 'Expand inspector' : 'Collapse inspector'}
+            onClick={toggleCollapse}
+            className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
+          >
+            {isCollapsed ? <ChevronDown className="w-4 h-4 text-[#596066]" /> : <ChevronUp className="w-4 h-4 text-[#596066]" />}
+          </button>
+          <button
+            type="button"
+            aria-label="Close inspector"
+            onClick={onClose}
+            className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4 text-[#596066]" />
+          </button>
+        </div>
       </div>
 
+      {!isCollapsed && (
       <div className="p-3 space-y-2.5 overflow-y-auto drawer-scroll">
         {/* COMPACT VISUAL DISPLAY INSPECTOR (4 SQUARE SLOT TILES WITH LIVE FILL BARS) */}
         {def.isDisplay && (
           <>
             <div className="h-1 rounded-full bg-[#E4DDD0] overflow-hidden">
               <div
-                className="h-full bg-[#183C34] origin-left transition-transform duration-200"
+                className="h-full bg-[#183C34] ui-gauge-fill"
                 style={{
                   transform: `scaleX(${Math.max(0, Math.min(1, displayTotal / Math.max(1, def.capacity)))})`,
                 }}
@@ -632,7 +674,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
                       onClick={onOpenStoreStock}
                       className="min-h-[34px] px-3 rounded-lg bg-[#183C34] hover:bg-[#122E28] text-[#FDFBF6] text-xs font-semibold cursor-pointer"
                     >
-                      Make Order
+                      Order Wholesale
                     </button>
                   </div>
                 ) : (
@@ -700,9 +742,9 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-[#596066] flex items-center gap-1.5">
+              <div className="text-[11px] font-semibold text-[#596066] flex items-center gap-1.5">
                 <Boxes className="w-3.5 h-3.5" />
-                Stored Stock ({def.storageRackClass})
+                Stored Stock · {def.storageRackClass}
               </div>
               {Object.keys(selectedFixture.storageBins).length === 0 ? (
                 <div className="p-3 rounded-lg bg-[#ECE5D7]/60 text-xs text-[#596066]">
@@ -834,6 +876,7 @@ export const FloorContextPanel: React.FC<FloorContextPanelProps> = ({
           </div>
         )}
       </div>
+      )}
     </aside>
   );
 };

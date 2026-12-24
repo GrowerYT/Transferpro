@@ -1051,6 +1051,15 @@ export function loadUserSettings(detectedDefault: UserSettings): UserSettings {
       graphicsOverridden: Boolean(parsed.graphicsOverridden),
       wallsVisible: Boolean(parsed.wallsVisible ?? detectedDefault.wallsVisible),
       dockCollapsed: Boolean(parsed.dockCollapsed ?? detectedDefault.dockCollapsed ?? false),
+      buildPaletteCollapsed: Boolean(
+        parsed.buildPaletteCollapsed ?? detectedDefault.buildPaletteCollapsed ?? false
+      ),
+      warehouseCapacityExpanded: Boolean(
+        parsed.warehouseCapacityExpanded ?? detectedDefault.warehouseCapacityExpanded ?? false
+      ),
+      floorInspectorCollapsed: Boolean(
+        parsed.floorInspectorCollapsed ?? detectedDefault.floorInspectorCollapsed ?? false
+      ),
       audio: {
         muted: Boolean(parsed.audio?.muted ?? detectedDefault.audio.muted),
         master: Math.max(0, Math.min(100, Math.round(parsed.audio?.master ?? detectedDefault.audio.master))),

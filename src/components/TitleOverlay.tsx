@@ -44,7 +44,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </p>
 
         {hasSavedStore && savedDay !== undefined && savedCashCents !== undefined && (
-          <div className="mb-4 text-xs text-[#44525E] font-mono-num border-l-2 border-[#C4963D] pl-2.5">
+          <div className="mb-4 px-3 py-1.5 rounded-lg bg-[#EFECE4] border border-[#DDD7CB] text-xs text-[#44525E] font-mono-num inline-flex items-center">
             Local Save · Day {savedDay} · {formatMoney(savedCashCents)}
           </div>
         )}

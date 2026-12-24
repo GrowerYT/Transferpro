@@ -85,6 +85,8 @@ interface BuildModeViewProps {
   onSellFixture: (fixtureId: string) => void;
   onApplyFoundationChanges: (changes: FoundationEdgeChange[]) => boolean;
   onSetRoomZone: (room: RoomInfo, zone: RoomZone) => void;
+  paletteCollapsed?: boolean;
+  onTogglePaletteCollapse?: () => void;
 }
 
 const TILE_PX = 48;
@@ -152,7 +154,12 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
   onSellFixture,
   onApplyFoundationChanges,
   onSetRoomZone,
+  paletteCollapsed,
+  onTogglePaletteCollapse,
 }) => {
+  const [localPaletteCollapsed, setLocalPaletteCollapsed] = useState(false);
+  const railCollapsed = paletteCollapsed ?? localPaletteCollapsed;
+  const toggleRailCollapse = onTogglePaletteCollapse ?? (() => setLocalPaletteCollapsed((v) => !v));
   const [toolTab, setToolTab] = useState<BuildToolTab>('place');
   const [shopFilter, setShopFilter] = useState<ShopFilter>('all');
   const [showZones, setShowZones] = useState(true);
@@ -634,7 +641,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
   const renderBlueprintToolContent = () => (
     <div className="flex-1 overflow-y-auto drawer-scroll p-3 space-y-3">
       {checkoutCount === 0 && (
-        <div className="p-2.5 rounded-lg bg-[#F6EEE0] border-l-2 border-[#C4963D] text-xs text-[#7C5A1E] flex gap-2">
+        <div className="p-2.5 rounded-lg bg-[#F6EEE0] border border-[#DFC79A] text-xs text-[#7C5A1E] flex gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#B45309]" />
           <span>No Checkout Lane placed — shoppers need one to pay.</span>
         </div>
@@ -785,8 +792,8 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
           )}
 
           <div className="space-y-1.5">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#596066]">
-              Build Inventory (Placement $0)
+            <h3 className="text-xs font-semibold text-[#596066]">
+              Build Inventory · Placement $0
             </h3>
             {ownedFixtureEntries.filter((e) => e.qty > 0).length === 0 ? (
               <div className="p-3 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] text-xs text-[#596066] space-y-2">
@@ -844,7 +851,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
         <div className="space-y-3">
           <div className="grid grid-cols-2 border-y border-[#E4DDD0] py-2 font-mono-num text-xs divide-x divide-[#E4DDD0]">
             <div className="px-2">
-              <div className="text-[10px] font-sans uppercase tracking-wider text-[#596066]">
+              <div className="text-[11px] font-sans font-medium text-[#596066]">
                 Walls Owned
               </div>
               <div className="font-bold text-[#1A1F24] mt-0.5">
@@ -867,7 +874,7 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
               </div>
             </div>
             <div className="px-2">
-              <div className="text-[10px] font-sans uppercase tracking-wider text-[#596066]">
+              <div className="text-[11px] font-sans font-medium text-[#596066]">
                 Doors Owned
               </div>
               <div className="font-bold text-[#1A1F24] mt-0.5">
@@ -1068,10 +1075,27 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
         </header>
 
         {/* Scrollable Store-Page Fixture Catalogue */}
-        <main className="ui-anim-fade-up flex-1 min-h-0 overflow-y-auto drawer-scroll p-3 sm:p-5">
-          <div className="max-w-6xl mx-auto space-y-6">
+        <main className="flex-1 min-h-0 overflow-y-auto drawer-scroll p-3 sm:p-5">
+          <div key={shopFilter} className="ui-anim-slide-forward max-w-6xl mx-auto space-y-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2 pb-3 border-b border-[#E4DDD0]">
               <div>
+                <div className="text-[11px] font-medium text-[#596066] flex items-center gap-1.5 mb-0.5">
+                  <span>Build</span>
+                  <span aria-hidden="true">/</span>
+                  <button
+                    type="button"
+                    onClick={() => setShopFilter('all')}
+                    className="hover:text-[#183C34] cursor-pointer"
+                  >
+                    Shop
+                  </button>
+                  {shopFilter !== 'all' && (
+                    <>
+                      <span aria-hidden="true">/</span>
+                      <span className="text-[#183C34] font-semibold capitalize">{shopFilter}</span>
+                    </>
+                  )}
+                </div>
                 <h1 className="font-display text-2xl font-bold text-[#1A1F24] tracking-tight">
                   Build & Fixture Supply
                 </h1>
@@ -2049,18 +2073,32 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
         </div>
       </div>
 
-      {/* TOOL PALETTE: Right Rail in Landscape | Collapsible Bottom Sheet in Portrait */}
+      {/* TOOL PALETTE: Collapsible Right Rail in Landscape | Collapsible Bottom Sheet in Portrait */}
       <aside
+        data-testid="build-tool-palette"
         className={
           layout.isPortrait
             ? `bg-[#FDFBF6] border-t border-[#D8D0C2] flex flex-col ${
                 paletteExpanded ? 'h-[44%]' : 'h-[52px]'
               }`
+            : railCollapsed
+            ? 'w-[54px] shrink-0 bg-[#EFECE4] border-l border-[#D8D0C2] flex flex-col items-center py-2 gap-1.5'
             : 'w-[330px] lg:w-[360px] shrink-0 bg-[#FDFBF6] border-l border-[#D8D0C2] flex flex-col'
         }
       >
-        <div className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-b border-[#E4DDD0] bg-[#F6F2EA]">
-          <div className="grid grid-cols-4 gap-1 flex-1">
+        {layout.isLandscape && railCollapsed ? (
+          <>
+            <button
+              type="button"
+              data-testid="build-palette-toggle"
+              aria-expanded={false}
+              title="Expand drafting tools"
+              onClick={toggleRailCollapse}
+              className="ui-btn focus-ring-light min-w-[38px] min-h-[38px] rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#183C34] inline-flex items-center justify-center cursor-pointer"
+            >
+              <Package className="w-4 h-4" />
+            </button>
+            <div className="w-6 h-px bg-[#D8D0C2]" />
             {tabButtons.map((t) => {
               const active = toolTab === t.id;
               return (
@@ -2068,34 +2106,74 @@ export const BuildModeView: React.FC<BuildModeViewProps> = ({
                   key={t.id}
                   type="button"
                   data-testid={`build-tab-${t.id}`}
+                  title={t.label}
                   onClick={() => {
                     setToolTab(t.id);
-                    setPaletteExpanded(true);
+                    if (t.id !== 'shop') toggleRailCollapse();
                   }}
-                  className={`ui-btn focus-ring-light min-h-[36px] px-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                  className={`ui-btn focus-ring-light min-w-[38px] min-h-[38px] rounded-lg inline-flex items-center justify-center cursor-pointer ${
                     active
                       ? 'bg-[#183C34] text-[#FDFBF6]'
                       : 'text-[#596066] hover:bg-[#ECE5D7] hover:text-[#1A1F24]'
                   }`}
                 >
                   {t.icon}
-                  <span>{t.label}</span>
                 </button>
               );
             })}
-          </div>
-          {layout.isPortrait && (
-            <button
-              type="button"
-              onClick={() => setPaletteExpanded((v) => !v)}
-              className="ui-btn focus-ring-light min-h-[36px] px-2 rounded-lg text-xs font-semibold text-[#596066] cursor-pointer"
-            >
-              {paletteExpanded ? 'Hide' : 'Tools'}
-            </button>
-          )}
-        </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-1 px-2.5 py-1.5 border-b border-[#E4DDD0] bg-[#F6F2EA]">
+              <div className="grid grid-cols-4 gap-1 flex-1">
+                {tabButtons.map((t) => {
+                  const active = toolTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      data-testid={`build-tab-${t.id}`}
+                      onClick={() => {
+                        setToolTab(t.id);
+                        setPaletteExpanded(true);
+                      }}
+                      className={`ui-btn focus-ring-light min-h-[36px] px-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#183C34] text-[#FDFBF6]'
+                          : 'text-[#596066] hover:bg-[#ECE5D7] hover:text-[#1A1F24]'
+                      }`}
+                    >
+                      {t.icon}
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {layout.isPortrait ? (
+                <button
+                  type="button"
+                  onClick={() => setPaletteExpanded((v) => !v)}
+                  className="ui-btn focus-ring-light min-h-[36px] px-2 rounded-lg text-xs font-semibold text-[#596066] cursor-pointer"
+                >
+                  {paletteExpanded ? 'Hide' : 'Tools'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="build-palette-toggle"
+                  aria-expanded={true}
+                  title="Collapse tools to maximize blueprint"
+                  onClick={toggleRailCollapse}
+                  className="ui-btn focus-ring-light min-w-[32px] min-h-[36px] px-1.5 rounded-lg text-xs font-semibold text-[#596066] hover:bg-[#ECE5D7] hover:text-[#1A1F24] cursor-pointer"
+                >
+                  ›
+                </button>
+              )}
+            </div>
 
-        {(layout.isLandscape || paletteExpanded) && renderBlueprintToolContent()}
+            {(layout.isLandscape || paletteExpanded) && renderBlueprintToolContent()}
+          </>
+        )}
       </aside>
     </section>
   );

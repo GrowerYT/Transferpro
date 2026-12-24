@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Building2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Clock,
   Cloud,
@@ -20,6 +22,7 @@ import {
   Package,
   Plus,
   RotateCcw,
+  Search,
   ShoppingBag,
   SkipForward,
   Sparkles,
@@ -31,6 +34,7 @@ import {
   UserPlus,
   Users,
   Warehouse,
+  X,
 } from 'lucide-react';
 import { ShelvingCompatibilityBadge } from './ShelvingCompatibilityBadge';
 import {
@@ -112,6 +116,10 @@ function hubForSection(s: StoreSectionId): StoreHubId {
 }
 
 type WarehouseViewFilter = 'all' | 'backroom' | 'display' | 'transit';
+type WarehouseSortMode = 'name' | 'stock_asc' | 'stock_desc' | 'price_desc';
+type OverviewBranch = 'pulse' | 'logistics' | 'reviews';
+type FinanceBranch = 'summary' | 'history';
+type ExpandBranch = 'land' | 'growth' | 'marketing' | 'shipments';
 
 interface StoreManagementViewProps {
   state: StoreState;
@@ -136,6 +144,8 @@ interface StoreManagementViewProps {
   onCleanStore: () => void;
   onQuickForward: () => void;
   onClaimGrant: () => void;
+  warehouseCapacityExpanded?: boolean;
+  onToggleWarehouseCapacity?: () => void;
 }
 
 export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
@@ -158,17 +168,33 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
   onCleanStore,
   onQuickForward,
   onClaimGrant,
+  warehouseCapacityExpanded,
+  onToggleWarehouseCapacity,
 }) => {
   const [section, setSection] = useState<StoreSectionId>(initialSection);
+  const [overviewBranch, setOverviewBranch] = useState<OverviewBranch>('pulse');
+  const [financeBranch, setFinanceBranch] = useState<FinanceBranch>('summary');
+  const [expandBranch, setExpandBranch] = useState<ExpandBranch>('land');
+  const [slideDir, setSlideDir] = useState<'forward' | 'back'>('forward');
   const [selectedCategoryId, setSelectedCategoryId] = useState<CategoryId | null>(null);
   const [showActiveProductsOnly, setShowActiveProductsOnly] = useState(false);
   const [warehouseFilter, setWarehouseFilter] = useState<WarehouseViewFilter>('all');
+  const [warehouseQuery, setWarehouseQuery] = useState('');
+  const [warehouseSort, setWarehouseSort] = useState<WarehouseSortMode>('name');
+  const [inspectedSkuId, setInspectedSkuId] = useState<ProductId | null>(null);
+  const [localCapacityOpen, setLocalCapacityOpen] = useState(false);
+  const capacityOpen = warehouseCapacityExpanded ?? localCapacityOpen;
+  const toggleCapacityOpen = onToggleWarehouseCapacity ?? (() => setLocalCapacityOpen((v) => !v));
   const [orderCart, setOrderCart] = useState<Record<ProductId, number>>({});
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [staffRoleFilter, setStaffRoleFilter] = useState<'all' | EmployeeTask>('all');
   const [confirmFireId, setConfirmFireId] = useState<string | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
     if (initialSection !== 'order') setShowActiveProductsOnly(false);
+    setInspectedSkuId(null);
+    setCartDrawerOpen(false);
   }, [initialSection]);
 
   const holdTimerRef = useRef<number | null>(null);
@@ -212,17 +238,37 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
   const ownedItems = useMemo(() => getWarehouseOwnedItems(state), [state]);
 
   const filteredOwnedItems = useMemo(() => {
-    switch (warehouseFilter) {
-      case 'backroom':
-        return ownedItems.filter((i) => i.storageQty > 0);
-      case 'display':
-        return ownedItems.filter((i) => i.displayQty > 0);
-      case 'transit':
-        return ownedItems.filter((i) => i.transitQty > 0);
-      default:
-        return ownedItems;
-    }
-  }, [ownedItems, warehouseFilter]);
+    const q = warehouseQuery.trim().toLowerCase();
+    const list = ownedItems.filter((i) => {
+      if (warehouseFilter === 'backroom' && i.storageQty <= 0) return false;
+      if (warehouseFilter === 'display' && i.displayQty <= 0) return false;
+      if (warehouseFilter === 'transit' && i.transitQty <= 0) return false;
+      if (q) {
+        const catName = CATEGORIES[i.product.categoryId]?.name.toLowerCase() ?? '';
+        if (!i.product.name.toLowerCase().includes(q) && !i.product.shortName.toLowerCase().includes(q) && !catName.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+    const sorted = [...list];
+    if (warehouseSort === 'stock_asc') sorted.sort((a, b) => a.totalOwned - b.totalOwned);
+    else if (warehouseSort === 'stock_desc') sorted.sort((a, b) => b.totalOwned - a.totalOwned);
+    else if (warehouseSort === 'price_desc') {
+      sorted.sort((a, b) => (state.pricesBySkuCents[b.product.id] ?? b.product.defaultRetailPriceCents) - (state.pricesBySkuCents[a.product.id] ?? a.product.defaultRetailPriceCents));
+    } else sorted.sort((a, b) => a.product.name.localeCompare(b.product.name));
+    return sorted;
+  }, [ownedItems, warehouseFilter, warehouseQuery, warehouseSort, state.pricesBySkuCents]);
+
+  const inspectedItem = useMemo(
+    () => (inspectedSkuId ? ownedItems.find((i) => i.product.id === inspectedSkuId) ?? null : null),
+    [inspectedSkuId, ownedItems]
+  );
+
+  const filteredEmployees = useMemo(() => {
+    if (staffRoleFilter === 'all') return state.employees;
+    return state.employees.filter((e) => e.assignedTask === staffRoleFilter);
+  }, [state.employees, staffRoleFilter]);
 
   const totalOwnedUnits = useMemo(
     () => ownedItems.reduce((sum, i) => sum + i.totalOwned, 0),
@@ -364,11 +410,17 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
   const activeHub = hubForSection(section);
 
   const openDeliveryOrderHub = () => {
+    setSlideDir('forward');
     setSelectedCategoryId(null);
+    setShowActiveProductsOnly(false);
     setSection('order');
   };
 
   const openHub = (hub: StoreHubId) => {
+    const order: StoreHubId[] = ['overview', 'stock', 'team', 'expand'];
+    setSlideDir(order.indexOf(hub) >= order.indexOf(activeHub) ? 'forward' : 'back');
+    setInspectedSkuId(null);
+    setCartDrawerOpen(false);
     if (hub === 'overview') setSection('overview');
     else if (hub === 'stock') {
       setSelectedCategoryId(null);
@@ -379,6 +431,60 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
       setSection('operations');
     }
   };
+
+  // Keyboard navigation: [ / ] steps sibling sub-tabs; Esc closes drawers or steps up breadcrumb
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+      if (e.code === 'Escape') {
+        if (inspectedSkuId) {
+          e.preventDefault();
+          e.stopPropagation();
+          setInspectedSkuId(null);
+        } else if (cartDrawerOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setCartDrawerOpen(false);
+        } else if (section === 'order' && (selectedCategoryId || showActiveProductsOnly)) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlideDir('back');
+          setSelectedCategoryId(null);
+          setShowActiveProductsOnly(false);
+        }
+        return;
+      }
+      if (inInput) return;
+      if (e.key !== '[' && e.key !== ']') return;
+      const step = e.key === ']' ? 1 : -1;
+      if (activeHub === 'overview') {
+        const list: OverviewBranch[] = ['pulse', 'logistics', 'reviews'];
+        const next = (list.indexOf(overviewBranch) + step + list.length) % list.length;
+        setSlideDir(step > 0 ? 'forward' : 'back');
+        setOverviewBranch(list[next]);
+      } else if (activeHub === 'stock') {
+        const list: StoreSectionId[] = ['warehouse', 'order'];
+        const next = (list.indexOf(section) + step + list.length) % list.length;
+        setSlideDir(step > 0 ? 'forward' : 'back');
+        setSection(list[next]);
+        setSelectedCategoryId(null);
+      } else if (activeHub === 'team') {
+        const list: StoreSectionId[] = ['staff', 'finances'];
+        const next = (list.indexOf(section) + step + list.length) % list.length;
+        setSlideDir(step > 0 ? 'forward' : 'back');
+        setSection(list[next]);
+      } else if (activeHub === 'expand') {
+        const list: ExpandBranch[] = ['land', 'growth', 'marketing', 'shipments'];
+        const next = (list.indexOf(expandBranch) + step + list.length) % list.length;
+        setSlideDir(step > 0 ? 'forward' : 'back');
+        setExpandBranch(list[next]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeHub, section, overviewBranch, expandBranch, inspectedSkuId, cartDrawerOpen, selectedCategoryId, showActiveProductsOnly]);
 
   const hubs: Array<{
     id: StoreHubId;
@@ -513,7 +619,7 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
           className="w-[210px] shrink-0 border-r border-[#E4DDD0] bg-[#EFECE4] p-3 flex flex-col gap-1 overflow-y-auto drawer-scroll"
         >
           <div className="px-2.5 pb-3 mb-2 border-b border-[#D8D0C2]">
-            <div className="text-[10px] font-semibold uppercase tracking-widest text-[#C4963D]">
+            <div className="text-[11px] font-semibold text-[#C4963D]">
               Store Ledger
             </div>
             <div className="font-display font-bold text-lg text-[#183C34] truncate leading-tight mt-0.5">
@@ -579,128 +685,290 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
       )}
 
       {/* ACTIVE HUB VIEWPORT */}
-      <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* Contextual Sub-Tab Strip for Stock & Team Hubs */}
-        {(activeHub === 'stock' || activeHub === 'team') && (
-          <div className="shrink-0 px-3 sm:px-5 pt-2.5 bg-[#F6F2EA] border-b border-[#E4DDD0]">
-            <div className="max-w-6xl mx-auto flex items-center gap-5">
-              {activeHub === 'stock' ? (
-                <div className="relative inline-flex items-center gap-1" role="tablist" aria-label="Stock sections">
-                  {(
-                    [
-                      {
-                        id: 'warehouse' as const,
-                        label: 'Warehouse & Pricing',
-                        icon: <Warehouse className="w-3.5 h-3.5" />,
-                      },
-                      {
-                        id: 'order' as const,
-                        label: 'Order Wholesale',
-                        icon: <Truck className="w-3.5 h-3.5" />,
-                        count: cartSummary.totalCases > 0 ? cartSummary.totalCases : undefined,
-                      },
-                    ]
-                  ).map((sub) => {
-                    const active = section === sub.id;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`store-tab-${sub.id}`}
-                        onClick={() => {
-                          if (sub.id === 'order' && section !== 'order') {
-                            setSelectedCategoryId(null);
-                          }
-                          setSection(sub.id);
-                        }}
-                        className={`relative pb-2.5 pt-1 px-3 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                          active
-                            ? 'text-[#183C34]'
-                            : 'text-[#596066] hover:text-[#1A1F24]'
+      <main className="relative flex-1 min-w-0 flex flex-col overflow-hidden">
+        {/* UNIFIED STICKY HEADER: Breadcrumb Trail + Gliding Brass Sub-Nav Bar */}
+        <div className="shrink-0 px-3 sm:px-5 pt-2.5 bg-[#F6F2EA] border-b border-[#E4DDD0]">
+          <div className="max-w-6xl mx-auto space-y-1.5">
+            {/* Breadcrumb Trail + Compact Live Context Readout */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#596066]">
+              <nav aria-label="Breadcrumb" className="inline-flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => openHub('overview')}
+                  className="hover:text-[#183C34] cursor-pointer whitespace-nowrap"
+                >
+                  Store
+                </button>
+                <span aria-hidden="true">/</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlideDir('back');
+                    setSelectedCategoryId(null);
+                    setShowActiveProductsOnly(false);
+                    if (activeHub === 'overview') setOverviewBranch('pulse');
+                    else if (activeHub === 'expand') setExpandBranch('land');
+                  }}
+                  className={`hover:text-[#183C34] cursor-pointer whitespace-nowrap capitalize ${
+                    activeHub === 'stock' && section === 'order' && (activeCategory || showActiveProductsOnly)
+                      ? ''
+                      : 'text-[#1A1F24] font-semibold'
+                  }`}
+                >
+                  {activeHub}
+                </button>
+                <span aria-hidden="true">/</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (section === 'order' && (activeCategory || showActiveProductsOnly)) {
+                      setSlideDir('back');
+                      setSelectedCategoryId(null);
+                      setShowActiveProductsOnly(false);
+                    }
+                  }}
+                  className={`whitespace-nowrap ${
+                    section === 'order' && (activeCategory || showActiveProductsOnly)
+                      ? 'hover:text-[#183C34] cursor-pointer'
+                      : 'text-[#183C34] font-semibold cursor-default'
+                  }`}
+                >
+                  {activeHub === 'overview'
+                    ? overviewBranch === 'pulse'
+                      ? 'Pulse'
+                      : overviewBranch === 'logistics'
+                      ? 'Logistics'
+                      : 'Reviews'
+                    : activeHub === 'stock'
+                    ? section === 'warehouse'
+                      ? 'Warehouse & Pricing'
+                      : 'Order Wholesale'
+                    : activeHub === 'team'
+                    ? section === 'staff'
+                      ? 'Associates'
+                      : 'Financial Ledger'
+                    : expandBranch === 'land'
+                    ? 'Land & Floors'
+                    : expandBranch === 'growth'
+                    ? 'Hours & Growth'
+                    : expandBranch === 'marketing'
+                    ? 'Ranges & Marketing'
+                    : 'Shipments'}
+                </button>
+                {section === 'order' && (activeCategory || showActiveProductsOnly) && (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <span className="text-[#183C34] font-semibold truncate max-w-[160px]">
+                      {showActiveProductsOnly ? 'Active Products' : activeCategory?.name}
+                    </span>
+                  </>
+                )}
+              </nav>
+
+              <div className="hidden sm:flex items-center gap-3 font-mono-num text-[11px] shrink-0">
+                <span>
+                  Cash <strong className="text-[#1E6B52]">{formatMoney(state.cashCents)}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Space <strong className="text-[#183C34]">{totalFree}/{totalCapacity}u</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Rating <strong className="text-[#B45309]">{state.storeRating.toFixed(1)}</strong>
+                </span>
+              </div>
+            </div>
+
+            {/* Gliding Brass Tabbed Sub-Navigation Across ALL 4 Hubs */}
+            <div className="flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Hub pages">
+              {activeHub === 'overview' &&
+                (
+                  [
+                    { id: 'pulse' as const, label: 'Pulse', icon: <Sparkles className="w-3.5 h-3.5" />, count: alerts.length > 0 ? alerts.length : undefined },
+                    { id: 'logistics' as const, label: 'Logistics', icon: <Truck className="w-3.5 h-3.5" />, count: activeOrders.length > 0 ? activeOrders.length : undefined },
+                    { id: 'reviews' as const, label: 'Reviews', icon: <MessageSquareQuote className="w-3.5 h-3.5" />, count: reviews.length > 0 ? reviews.length : undefined },
+                  ]
+                ).map((sub, idx, arr) => {
+                  const active = overviewBranch === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`overview-branch-${sub.id}`}
+                      onClick={() => {
+                        const cur = arr.findIndex((x) => x.id === overviewBranch);
+                        setSlideDir(idx >= cur ? 'forward' : 'back');
+                        setOverviewBranch(sub.id);
+                      }}
+                      className={`relative pb-2.5 pt-1 px-3 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                        active ? 'text-[#183C34]' : 'text-[#596066] hover:text-[#1A1F24]'
+                      }`}
+                    >
+                      {sub.icon}
+                      <span>{sub.label}</span>
+                      {sub.count !== undefined && (
+                        <span className="font-mono-num text-[11px] font-bold text-[#C4963D]">({sub.count})</span>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className={`absolute left-0 right-0 bottom-0 h-[2px] bg-[#C4963D] origin-left transition-transform duration-200 ${
+                          active ? 'scale-x-100' : 'scale-x-0'
                         }`}
-                      >
-                        {sub.icon}
-                        <span>{sub.label}</span>
-                        {sub.count !== undefined && (
-                          <span className="font-mono-num text-[11px] font-bold text-[#C4963D]">
-                            ({sub.count})
-                          </span>
-                        )}
-                        <span
-                          aria-hidden="true"
-                          className={`absolute left-0 right-0 bottom-0 h-[2px] bg-[#C4963D] origin-left transition-transform duration-200 ${
-                            active ? 'scale-x-100' : 'scale-x-0'
-                          }`}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="relative inline-flex items-center gap-1" role="tablist" aria-label="Team sections">
-                  {(
-                    [
-                      {
-                        id: 'staff' as const,
-                        label: 'Associates',
-                        icon: <Users className="w-3.5 h-3.5" />,
-                      },
-                      {
-                        id: 'finances' as const,
-                        label: 'Financial Ledger',
-                        icon: <DollarSign className="w-3.5 h-3.5" />,
-                      },
-                    ]
-                  ).map((sub) => {
-                    const active = section === sub.id;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`store-tab-${sub.id}`}
-                        onClick={() => setSection(sub.id)}
-                        className={`relative pb-2.5 pt-1 px-3 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                          active
-                            ? 'text-[#183C34]'
-                            : 'text-[#596066] hover:text-[#1A1F24]'
+                      />
+                    </button>
+                  );
+                })}
+
+              {activeHub === 'stock' &&
+                (
+                  [
+                    { id: 'warehouse' as const, label: 'Warehouse & Pricing', icon: <Warehouse className="w-3.5 h-3.5" /> },
+                    { id: 'order' as const, label: 'Order Wholesale', icon: <Truck className="w-3.5 h-3.5" />, count: cartSummary.totalCases > 0 ? cartSummary.totalCases : undefined },
+                  ]
+                ).map((sub, idx, arr) => {
+                  const active = section === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`store-tab-${sub.id}`}
+                      onClick={() => {
+                        const cur = arr.findIndex((x) => x.id === section);
+                        setSlideDir(idx >= cur ? 'forward' : 'back');
+                        if (sub.id === 'order' && section !== 'order') setSelectedCategoryId(null);
+                        setInspectedSkuId(null);
+                        setSection(sub.id);
+                      }}
+                      className={`relative pb-2.5 pt-1 px-3 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                        active ? 'text-[#183C34]' : 'text-[#596066] hover:text-[#1A1F24]'
+                      }`}
+                    >
+                      {sub.icon}
+                      <span>{sub.label}</span>
+                      {sub.count !== undefined && (
+                        <span className="font-mono-num text-[11px] font-bold text-[#C4963D]">({sub.count})</span>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className={`absolute left-0 right-0 bottom-0 h-[2px] bg-[#C4963D] origin-left transition-transform duration-200 ${
+                          active ? 'scale-x-100' : 'scale-x-0'
                         }`}
-                      >
-                        {sub.icon}
-                        <span>{sub.label}</span>
-                        <span
-                          aria-hidden="true"
-                          className={`absolute left-0 right-0 bottom-0 h-[2px] bg-[#C4963D] origin-left transition-transform duration-200 ${
-                            active ? 'scale-x-100' : 'scale-x-0'
-                          }`}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                      />
+                    </button>
+                  );
+                })}
+
+              {activeHub === 'team' &&
+                (
+                  [
+                    { id: 'staff' as const, label: 'Associates', icon: <Users className="w-3.5 h-3.5" />, count: state.employees.length > 0 ? state.employees.length : undefined },
+                    { id: 'finances' as const, label: 'Financial Ledger', icon: <DollarSign className="w-3.5 h-3.5" /> },
+                  ]
+                ).map((sub, idx, arr) => {
+                  const active = section === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`store-tab-${sub.id}`}
+                      onClick={() => {
+                        const cur = arr.findIndex((x) => x.id === section);
+                        setSlideDir(idx >= cur ? 'forward' : 'back');
+                        setSection(sub.id);
+                      }}
+                      className={`relative pb-2.5 pt-1 px-3 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                        active ? 'text-[#183C34]' : 'text-[#596066] hover:text-[#1A1F24]'
+                      }`}
+                    >
+                      {sub.icon}
+                      <span>{sub.label}</span>
+                      {sub.count !== undefined && (
+                        <span className="font-mono-num text-[11px] font-bold text-[#C4963D]">({sub.count})</span>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className={`absolute left-0 right-0 bottom-0 h-[2px] bg-[#C4963D] origin-left transition-transform duration-200 ${
+                          active ? 'scale-x-100' : 'scale-x-0'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+
+              {activeHub === 'expand' &&
+                (
+                  [
+                    { id: 'land' as const, label: 'Land & Floors', icon: <MapPin className="w-3.5 h-3.5" /> },
+                    { id: 'growth' as const, label: 'Hours & Growth', icon: <Clock className="w-3.5 h-3.5" /> },
+                    { id: 'marketing' as const, label: 'Ranges & Marketing', icon: <Megaphone className="w-3.5 h-3.5" /> },
+                    { id: 'shipments' as const, label: 'Shipments', icon: <Truck className="w-3.5 h-3.5" />, count: activeOrders.length > 0 ? activeOrders.length : undefined },
+                  ]
+                ).map((sub, idx, arr) => {
+                  const active = expandBranch === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`expand-branch-${sub.id}`}
+                      onClick={() => {
+                        const cur = arr.findIndex((x) => x.id === expandBranch);
+                        setSlideDir(idx >= cur ? 'forward' : 'back');
+                        setExpandBranch(sub.id);
+                      }}
+                      className={`relative pb-2.5 pt-1 px-3 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                        active ? 'text-[#183C34]' : 'text-[#596066] hover:text-[#1A1F24]'
+                      }`}
+                    >
+                      {sub.icon}
+                      <span>{sub.label}</span>
+                      {sub.count !== undefined && (
+                        <span className="font-mono-num text-[11px] font-bold text-[#C4963D]">({sub.count})</span>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className={`absolute left-0 right-0 bottom-0 h-[2px] bg-[#C4963D] origin-left transition-transform duration-200 ${
+                          active ? 'scale-x-100' : 'scale-x-0'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
             </div>
           </div>
-        )}
+        </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto drawer-scroll p-3 sm:p-5">
           <div
-            key={`${section}-${activeCategory?.id ?? 'hub'}`}
-            className="ui-anim-fade-up max-w-6xl mx-auto space-y-4"
+            key={`${section}-${overviewBranch}-${financeBranch}-${expandBranch}-${activeCategory?.id ?? (showActiveProductsOnly ? 'active' : 'hub')}`}
+            className={`${slideDir === 'forward' ? 'ui-anim-slide-forward' : 'ui-anim-slide-back'} max-w-6xl mx-auto space-y-4`}
           >
-            {/* ==================== WINDOW 1: OVERVIEW ==================== */}
+            {/* ==================== WINDOW 1: OVERVIEW (BRANCHED) ==================== */}
             {section === 'overview' && (
               <>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
                     <h1 className="font-display text-2xl font-bold text-[#1A1F24]">
-                      Store Overview
+                      {overviewBranch === 'pulse'
+                        ? 'Store Pulse'
+                        : overviewBranch === 'logistics'
+                        ? 'Stock & Deliveries'
+                        : 'Customer Reviews'}
                     </h1>
                     <p className="text-xs text-[#596066]">
-                      Live floor operations running while you manage warehouse space, orders, and staff.
+                      {overviewBranch === 'pulse'
+                        ? 'Live operations summary, alerts, and floor atmosphere.'
+                        : overviewBranch === 'logistics'
+                        ? 'Backroom rack utilization and inbound supplier shipments.'
+                        : 'Verified shopper feedback collected at checkout.'}
                     </p>
                   </div>
                   <div className="font-mono-num text-xs text-[#596066]">
@@ -708,7 +976,7 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                   </div>
                 </div>
 
-                {/* KPI Strip */}
+                {/* Sticky Compact KPI Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                   {[
                     { label: 'Cash On Hand', value: formatMoney(state.cashCents), tone: 'text-[#1E6B52]' },
@@ -754,10 +1022,197 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                   </div>
                 )}
 
-                {/* Multi-Column Desktop Split: Capacity & Deliveries (7 cols) | Alerts & Floor Mix (5 cols) */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                  <div className="lg:col-span-7 space-y-4">
-                    {/* Warehouse Quick Snapshot */}
+                {/* BRANCH: PULSE */}
+                {overviewBranch === 'pulse' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-7 space-y-4">
+                      {/* Operations Alerts */}
+                      <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                            Operations Alerts
+                          </h2>
+                          <span className="font-mono-num text-[11px] text-[#596066]">
+                            {alerts.length === 0 ? 'All nominal' : `${alerts.length} active`}
+                          </span>
+                        </div>
+                        {alerts.length === 0 ? (
+                          <p className="text-xs text-[#596066]">
+                            All store systems nominal — checkouts staffed, shelves stocked, and pathways clear.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {alerts.map((a) => (
+                              <div
+                                key={a.id}
+                                className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+                                  a.severity === 'critical'
+                                    ? 'bg-[#FBECEB] border-[#E9BDB9] text-[#8C1D18]'
+                                    : a.severity === 'warning'
+                                    ? 'bg-[#FBF6EC] border-[#E2CFA8] text-[#92400e]'
+                                    : 'bg-[#F6F2EA] border-[#E4DDD0] text-[#3C434A]'
+                                }`}
+                              >
+                                {a.severity === 'critical' ? (
+                                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                                ) : a.severity === 'warning' ? (
+                                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                ) : (
+                                  <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                                )}
+                                <div>
+                                  <div className="font-bold">{a.title}</div>
+                                  <div className="opacity-90">{a.detail}</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Floor Readiness */}
+                      <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                            Floor Readiness
+                          </h2>
+                          <span className="font-mono-num text-[11px] text-[#596066]">
+                            Tier {state.storeLevel} · {unlockedFloors}F
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[11px] text-[#596066]">Staff Roster</div>
+                            <div className="font-mono-num font-bold text-[#1A1F24] mt-0.5">
+                              {state.employees.length}/{tier.maxEmployees}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[11px] text-[#596066]">Owned Stock</div>
+                            <div className="font-mono-num font-bold text-[#183C34] mt-0.5">
+                              {totalOwnedUnits}u
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[11px] text-[#596066]">Categories</div>
+                            <div className="font-mono-num font-bold text-[#1A1F24] mt-0.5">
+                              {unlockedCategories.length}/{CATEGORY_LIST.length}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[11px] text-[#596066]">Land Plots</div>
+                            <div className="font-mono-num font-bold text-[#1A1F24] mt-0.5">
+                              {ownedChunkSet.size} · {rooms.length} rm
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-5 space-y-4">
+                      {/* B008 & B013: Atmosphere, Cleanliness & Active Campaign */}
+                      <div
+                        data-testid="overview-atmosphere-card"
+                        className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                            Atmosphere & Upkeep
+                          </h2>
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#596066] capitalize">
+                            {weather === 'rain' ? (
+                              <CloudRain className="w-4 h-4 text-[#2563eb]" />
+                            ) : weather === 'overcast' ? (
+                              <Cloud className="w-4 h-4 text-[#596066]" />
+                            ) : (
+                              <Sun className="w-4 h-4 text-[#C4963D]" />
+                            )}
+                            {weather}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[#596066]">Floor Cleanliness</span>
+                            <span
+                              className={`font-mono-num font-bold ${
+                                cleanliness < CLEANLINESS_LOW_THRESHOLD
+                                  ? 'text-[#B45309]'
+                                  : 'text-[#1E6B52]'
+                              }`}
+                            >
+                              {cleanliness}%
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-[#E4DDD0] overflow-hidden">
+                            <div
+                              className={`h-full w-full ui-gauge-fill ${
+                                cleanliness < CLEANLINESS_LOW_THRESHOLD
+                                  ? 'bg-[#C4963D]'
+                                  : 'bg-[#183C34]'
+                              }`}
+                              style={{ transform: `scaleX(${cleanliness / 100})` }}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="clean-floor-btn"
+                            disabled={cleanliness >= 100}
+                            onClick={onCleanStore}
+                            className="ui-btn focus-ring-light w-full min-h-[38px] rounded-xl bg-[#F6F2EA] border border-[#D8D0C2] hover:bg-[#ECE5D7] disabled:opacity-45 text-[#1A1F24] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-[#183C34]" />
+                            {cleanliness >= 100 ? 'Floors Spotless (100%)' : 'Sweep & Mop Floors'}
+                          </button>
+                        </div>
+
+                        {state.activeCampaign && (
+                          <div className="p-2.5 rounded-xl bg-[#EFECE4] border border-[#D8D0C2] text-xs space-y-1">
+                            <div className="flex items-center justify-between font-bold text-[#183C34]">
+                              <span className="inline-flex items-center gap-1.5">
+                                <Megaphone className="w-3.5 h-3.5" />
+                                {state.activeCampaign.name}
+                              </span>
+                              <span className="font-mono-num">
+                                +{Math.round((state.activeCampaign.trafficMultiplier - 1) * 100)}%
+                              </span>
+                            </div>
+                            <div className="font-mono-num text-[11px] text-[#596066]">
+                              {Math.max(1, Math.ceil(state.activeCampaign.remainingOpenMinutes / 60))}h open time remaining
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Quick Action Jumpers */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={openDeliveryOrderHub}
+                          className="ui-btn focus-ring-light min-h-[42px] px-3 rounded-xl bg-[#183C34] hover:bg-[#122E28] text-xs font-semibold text-[#F6F2EA] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          Order Wholesale
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSlideDir('forward');
+                            setSection('warehouse');
+                          }}
+                          className="ui-btn focus-ring-light min-h-[42px] px-3 rounded-xl border border-[#D8D0C2] bg-[#FDFBF6] hover:bg-[#ECE5D7] text-xs font-semibold text-[#1A1F24] inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          Open Warehouse
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* BRANCH: LOGISTICS */}
+                {overviewBranch === 'logistics' && (
+                  <div className="space-y-4">
                     <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -771,7 +1226,10 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setSection('warehouse')}
+                            onClick={() => {
+                              setSlideDir('forward');
+                              setSection('warehouse');
+                            }}
                             className="ui-btn focus-ring-light min-h-[40px] px-3 rounded-xl border border-[#D8D0C2] bg-[#F6F2EA] hover:bg-[#ECE5D7] text-xs font-semibold text-[#1A1F24] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                           >
                             Open Warehouse
@@ -783,7 +1241,7 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                             className="ui-btn focus-ring-light min-h-[40px] px-3 rounded-xl bg-[#183C34] hover:bg-[#122E28] text-xs font-semibold text-[#F6F2EA] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                           >
                             <Truck className="w-3.5 h-3.5" />
-                            Make Delivery Order
+                            Order Wholesale
                           </button>
                         </div>
                       </div>
@@ -809,7 +1267,7 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                                 </span>
                               </div>
                               <div className="h-2 rounded-full bg-[#E4DDD0] overflow-hidden">
-                                <div className={`h-full w-full origin-left ${item.bar}`} style={{ transform: `scaleX(${pct / 100})` }} />
+                                <div className={`h-full w-full ui-gauge-fill ${item.bar}`} style={{ transform: `scaleX(${pct / 100})` }} />
                               </div>
                               <div className="text-[11px] text-[#596066] font-mono-num">
                                 {s.rackCount} rack{s.rackCount === 1 ? '' : 's'} · {s.free} free · {s.reservedIncoming} incoming
@@ -820,13 +1278,19 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Active Deliveries Snapshot */}
-                    {activeOrders.length > 0 && (
-                      <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
-                        <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                          Inbound Supplier Deliveries
-                        </h2>
-                        <div className="space-y-2">
+                    <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
+                      <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                        Inbound Supplier Deliveries ({activeOrders.length})
+                      </h2>
+                      {activeOrders.length === 0 ? (
+                        <div className="py-4 text-center space-y-2">
+                          <EmptyStateArt variant="cart" className="w-12 h-10 mx-auto" />
+                          <p className="text-xs text-[#596066]">
+                            No active shipments in transit. Place a wholesale order to restock your backroom.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                           {activeOrders.map((ord) => {
                             const remaining = Math.max(
                               0,
@@ -850,222 +1314,71 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                                   </span>
                                 </div>
                                 <div className="h-1.5 rounded-full bg-[#E4DDD0] overflow-hidden">
-                                  <div className="h-full w-full origin-left bg-[#183C34]" style={{ transform: `scaleX(${pct / 100})` }} />
+                                  <div className="h-full w-full ui-gauge-fill bg-[#183C34]" style={{ transform: `scaleX(${pct / 100})` }} />
                                 </div>
                               </div>
                             );
                           })}
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
+                  </div>
+                )}
 
-                    {/* B012: Customer Reviews */}
-                    <div
-                      data-testid="overview-reviews-card"
-                      className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-2">
-                          <MessageSquareQuote className="w-4 h-4 text-[#183C34]" />
-                          Customer Reviews
-                        </h2>
-                        <span className="font-mono-num text-xs font-bold text-[#B45309]">
-                          {state.storeRating.toFixed(1)} ★ ({reviews.length})
-                        </span>
+                {/* BRANCH: REVIEWS */}
+                {overviewBranch === 'reviews' && (
+                  <div
+                    data-testid="overview-reviews-card"
+                    className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-2">
+                        <MessageSquareQuote className="w-4 h-4 text-[#183C34]" />
+                        Customer Reviews
+                      </h2>
+                      <span className="font-mono-num text-xs font-bold text-[#B45309]">
+                        {state.storeRating.toFixed(1)} ★ ({reviews.length})
+                      </span>
+                    </div>
+                    {reviews.length === 0 ? (
+                      <div className="py-8 text-center space-y-2">
+                        <EmptyStateArt variant="reviews" className="w-14 h-11 mx-auto" />
+                        <p className="text-xs text-[#596066]">
+                          No shopper reviews recorded yet. Serve customers at checkout to gather feedback.
+                        </p>
                       </div>
-                      {reviews.length === 0 ? (
-                        <div className="py-4 text-center space-y-2">
-                          <EmptyStateArt variant="reviews" className="w-14 h-11 mx-auto" />
-                          <p className="text-xs text-[#596066]">
-                            No shopper reviews recorded yet. Serve customers at checkout to gather feedback.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="space-y-2 max-h-72 overflow-y-auto drawer-scroll pr-1">
-                          {reviews.slice(0, 12).map((rev) => (
-                            <div
-                              key={rev.id}
-                              className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0] space-y-1"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="inline-flex items-center gap-0.5 text-[#C4963D]">
-                                    {Array.from({ length: rev.rating }).map((_, idx) => (
-                                      <Star key={idx} className="w-3 h-3 fill-[#C4963D]" />
-                                    ))}
-                                  </span>
-                                  <span className="font-bold text-[#1A1F24]">
-                                    {SHOPPER_PROFILES[rev.profile]?.label ?? rev.profile}
-                                  </span>
-                                  <span className="text-[11px] font-medium text-[#596066]">
-                                    · {rev.sentimentTag}
-                                  </span>
-                                </div>
-                                <span className="font-mono-num text-[11px] text-[#596066] shrink-0">
-                                  D{rev.day} {formatClock(rev.minuteOfDay)}
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {reviews.map((rev) => (
+                          <div
+                            key={rev.id}
+                            className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0] space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-1.5">
+                                <span className="inline-flex items-center gap-0.5 text-[#C4963D]">
+                                  {Array.from({ length: rev.rating }).map((_, idx) => (
+                                    <Star key={idx} className="w-3 h-3 fill-[#C4963D]" />
+                                  ))}
+                                </span>
+                                <span className="font-bold text-[#1A1F24]">
+                                  {SHOPPER_PROFILES[rev.profile]?.label ?? rev.profile}
+                                </span>
+                                <span className="text-[11px] font-medium text-[#596066]">
+                                  · {rev.sentimentTag}
                                 </span>
                               </div>
-                              <p className="text-xs text-[#3C434A]">{rev.comment}</p>
+                              <span className="font-mono-num text-[11px] text-[#596066] shrink-0">
+                                D{rev.day} {formatClock(rev.minuteOfDay)}
+                              </span>
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                            <p className="text-xs text-[#3C434A]">{rev.comment}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-
-                  <div className="lg:col-span-5 space-y-4">
-                    {/* Operations Alerts */}
-                    <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
-                      <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                        Operations Alerts
-                      </h2>
-                      {alerts.length === 0 ? (
-                        <p className="text-xs text-[#596066]">
-                          All store systems nominal — checkouts staffed, shelves stocked, and pathways clear.
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {alerts.map((a) => (
-                            <div
-                              key={a.id}
-                              className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
-                                a.severity === 'critical'
-                                  ? 'bg-[#FBECEB] border-[#E9BDB9] text-[#8C1D18]'
-                                  : a.severity === 'warning'
-                                  ? 'bg-[#FBF6EC] border-[#E2CFA8] text-[#92400e]'
-                                  : 'bg-[#F6F2EA] border-[#E4DDD0] text-[#3C434A]'
-                              }`}
-                            >
-                              {a.severity === 'critical' ? (
-                                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                              ) : a.severity === 'warning' ? (
-                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                              ) : (
-                                <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                              )}
-                              <div>
-                                <div className="font-bold">{a.title}</div>
-                                <div className="opacity-90">{a.detail}</div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* B008 & B013: Atmosphere, Cleanliness & Active Campaign */}
-                    <div
-                      data-testid="overview-atmosphere-card"
-                      className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                          Atmosphere & Upkeep
-                        </h2>
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#596066] capitalize">
-                          {weather === 'rain' ? (
-                            <CloudRain className="w-4 h-4 text-[#2563eb]" />
-                          ) : weather === 'overcast' ? (
-                            <Cloud className="w-4 h-4 text-[#596066]" />
-                          ) : (
-                            <Sun className="w-4 h-4 text-[#C4963D]" />
-                          )}
-                          {weather}
-                        </span>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#596066]">Floor Cleanliness</span>
-                          <span
-                            className={`font-mono-num font-bold ${
-                              cleanliness < CLEANLINESS_LOW_THRESHOLD
-                                ? 'text-[#B45309]'
-                                : 'text-[#1E6B52]'
-                            }`}
-                          >
-                            {cleanliness}%
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-[#E4DDD0] overflow-hidden">
-                          <div
-                            className={`h-full w-full origin-left transition-transform duration-300 ${
-                              cleanliness < CLEANLINESS_LOW_THRESHOLD
-                                ? 'bg-[#C4963D]'
-                                : 'bg-[#183C34]'
-                            }`}
-                            style={{ transform: `scaleX(${cleanliness / 100})` }}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          data-testid="clean-floor-btn"
-                          disabled={cleanliness >= 100}
-                          onClick={onCleanStore}
-                          className="ui-btn focus-ring-light w-full min-h-[38px] rounded-xl bg-[#F6F2EA] border border-[#D8D0C2] hover:bg-[#ECE5D7] disabled:opacity-45 text-[#1A1F24] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-[#183C34]" />
-                          {cleanliness >= 100 ? 'Floors Spotless (100%)' : 'Sweep & Mop Floors'}
-                        </button>
-                      </div>
-
-                      {state.activeCampaign && (
-                        <div className="p-2.5 rounded-xl bg-[#EFECE4] border border-[#D8D0C2] text-xs space-y-1">
-                          <div className="flex items-center justify-between font-bold text-[#183C34]">
-                            <span className="inline-flex items-center gap-1.5">
-                              <Megaphone className="w-3.5 h-3.5" />
-                              {state.activeCampaign.name}
-                            </span>
-                            <span className="font-mono-num">
-                              +{Math.round((state.activeCampaign.trafficMultiplier - 1) * 100)}%
-                            </span>
-                          </div>
-                          <div className="font-mono-num text-[11px] text-[#596066]">
-                            {Math.max(1, Math.ceil(state.activeCampaign.remainingOpenMinutes / 60))}h open time remaining
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Store Floor Snapshot (Staff, Rooms & Inventory Pulse) */}
-                    <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                          Floor Readiness
-                        </h2>
-                        <span className="font-mono-num text-[11px] text-[#596066]">
-                          Tier {state.storeLevel} · {unlockedFloors}F
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 text-xs">
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[11px] text-[#596066]">Staff Roster</div>
-                          <div className="font-mono-num font-bold text-[#1A1F24] mt-0.5">
-                            {state.employees.length} / {tier.maxEmployees} active
-                          </div>
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[11px] text-[#596066]">Owned Stock</div>
-                          <div className="font-mono-num font-bold text-[#183C34] mt-0.5">
-                            {totalOwnedUnits} u · {ownedItems.length} SKUs
-                          </div>
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[11px] text-[#596066]">Unlocked Categories</div>
-                          <div className="font-mono-num font-bold text-[#1A1F24] mt-0.5">
-                            {unlockedCategories.length} / {CATEGORY_LIST.length}
-                          </div>
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[11px] text-[#596066]">Owned Land</div>
-                          <div className="font-mono-num font-bold text-[#1A1F24] mt-0.5">
-                            {ownedChunkSet.size} plots · {rooms.length} rooms
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                )}
               </>
             )}
 
@@ -1092,101 +1405,102 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                   </button>
                 </div>
 
-                {/* Warehouse Capacity Card: Max Space / Current Used / Free */}
+                {/* Compact Collapsible Capacity Header Strip */}
                 <div
                   data-testid="warehouse-capacity-card"
-                  className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3.5"
+                  className="rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] overflow-hidden"
                 >
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                      <div className="text-[11px] font-medium text-[#596066]">Max Space Available</div>
-                      <div
-                        data-testid="warehouse-max-capacity"
-                        className="font-mono-num text-xl font-bold text-[#1A1F24] mt-0.5"
-                      >
-                        {totalCapacity} u
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                      <div className="text-[11px] font-medium text-[#596066]">Current Amount Used</div>
-                      <div
-                        data-testid="warehouse-used-amount"
-                        className="font-mono-num text-xl font-bold text-[#183C34] mt-0.5"
-                      >
-                        {totalUsed} u
+                  <button
+                    type="button"
+                    data-testid="warehouse-capacity-toggle"
+                    aria-expanded={capacityOpen}
+                    onClick={toggleCapacityOpen}
+                    className="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[#F6F2EA]/70 transition-colors cursor-pointer text-left"
+                  >
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-mono-num">
+                      <span>
+                        <span className="font-sans text-[#596066] mr-1.5">Max</span>
+                        <strong data-testid="warehouse-max-capacity" className="text-[#1A1F24]">
+                          {totalCapacity} u
+                        </strong>
+                      </span>
+                      <span>
+                        <span className="font-sans text-[#596066] mr-1.5">Used</span>
+                        <strong data-testid="warehouse-used-amount" className="text-[#183C34]">
+                          {totalUsed} u
+                        </strong>
                         {totalIncoming > 0 && (
-                          <span className="text-xs font-semibold text-[#B45309] ml-1.5">
-                            +{totalIncoming} in transit
-                          </span>
+                          <span className="text-[#B45309] ml-1">+{totalIncoming} transit</span>
                         )}
-                      </div>
+                      </span>
+                      <span>
+                        <span className="font-sans text-[#596066] mr-1.5">Free</span>
+                        <strong data-testid="warehouse-free-space" className="text-[#1E6B52]">
+                          {totalFree} u
+                        </strong>
+                      </span>
                     </div>
-                    <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                      <div className="text-[11px] font-medium text-[#596066]">Free Space</div>
-                      <div
-                        data-testid="warehouse-free-space"
-                        className="font-mono-num text-xl font-bold text-[#1E6B52] mt-0.5"
-                      >
-                        {totalFree} u
-                      </div>
-                    </div>
-                  </div>
 
-                  {/* Overall Fill Bar */}
-                  <div className="space-y-1">
-                    <div className="h-2.5 rounded-full bg-[#E4DDD0] overflow-hidden relative">
-                      {incomingPct > 0 && (
+                    <div className="flex items-center gap-3 flex-1 min-w-[160px] max-w-[300px]">
+                      <div className="flex-1 h-2 rounded-full bg-[#E4DDD0] overflow-hidden relative">
+                        {incomingPct > 0 && (
+                          <div
+                            className="h-full w-full ui-gauge-fill bg-[#C4963D] absolute inset-y-0 left-0"
+                            style={{ transform: `scaleX(${Math.min(1, (usedPct + incomingPct) / 100)})` }}
+                          />
+                        )}
                         <div
-                          className="h-full w-full origin-left bg-[#C4963D] absolute inset-y-0 left-0"
-                          style={{ transform: `scaleX(${Math.min(1, (usedPct + incomingPct) / 100)})` }}
+                          className="h-full w-full ui-gauge-fill bg-[#183C34] relative z-10"
+                          style={{ transform: `scaleX(${usedPct / 100})` }}
                         />
-                      )}
-                      <div
-                        className="h-full w-full origin-left bg-[#183C34] relative z-10"
-                        style={{ transform: `scaleX(${usedPct / 100})` }}
-                      />
+                      </div>
+                      <span className="text-[11px] font-semibold text-[#596066] inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                        {capacityOpen ? 'Hide Racks' : 'Rack Details'}
+                        {capacityOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </span>
                     </div>
-                  </div>
+                  </button>
 
-                  {/* Rack Type Breakdown */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {(
-                      [
-                        { key: 'storage' as const, label: 'Ambient Racks', accent: 'text-[#183C34]' },
-                        { key: 'chilled_storage' as const, label: 'Chilled Racks', accent: 'text-[#0284c7]' },
-                        { key: 'frozen_storage' as const, label: 'Frozen Racks', accent: 'text-[#1d4ed8]' },
-                      ] as const
-                    ).map((rack) => {
-                      const s = storageSummary[rack.key];
-                      return (
-                        <div
-                          key={rack.key}
-                          className="px-3 py-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0] flex items-center justify-between text-xs"
-                        >
-                          <div>
-                            <div className="font-semibold text-[#1A1F24]">{rack.label}</div>
-                            <div className="font-mono-num text-[11px] text-[#596066]">
-                              {s.rackCount} rack{s.rackCount === 1 ? '' : 's'}
-                              {s.reservedIncoming > 0 ? ` · +${s.reservedIncoming} incoming` : ''}
+                  {capacityOpen && (
+                    <div className="ui-anim-fade-up px-4 pb-3.5 pt-1 border-t border-[#E4DDD0] grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          { key: 'storage' as const, label: 'Ambient Racks', accent: 'text-[#183C34]' },
+                          { key: 'chilled_storage' as const, label: 'Chilled Racks', accent: 'text-[#0284c7]' },
+                          { key: 'frozen_storage' as const, label: 'Frozen Racks', accent: 'text-[#1d4ed8]' },
+                        ] as const
+                      ).map((rack) => {
+                        const s = storageSummary[rack.key];
+                        return (
+                          <div
+                            key={rack.key}
+                            className="px-3 py-2 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0] flex items-center justify-between text-xs"
+                          >
+                            <div>
+                              <div className="font-semibold text-[#1A1F24]">{rack.label}</div>
+                              <div className="font-mono-num text-[11px] text-[#596066]">
+                                {s.rackCount} rack{s.rackCount === 1 ? '' : 's'}
+                                {s.reservedIncoming > 0 ? ` · +${s.reservedIncoming} incoming` : ''}
+                              </div>
+                            </div>
+                            <div className={`font-mono-num font-bold text-right ${rack.accent}`}>
+                              {s.capacity > 0 ? `${s.used}/${s.capacity}` : 'None'}
                             </div>
                           </div>
-                          <div className={`font-mono-num font-bold text-right ${rack.accent}`}>
-                            {s.capacity > 0 ? `${s.used}/${s.capacity}` : 'None'}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                {/* Location Sub-tabs for Owned Stock */}
+                {/* Filter, Search & Sort Toolbar */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 overflow-x-auto">
                     {(
                       [
-                        { id: 'all', label: `All Owned (${ownedItems.length})` },
-                        { id: 'backroom', label: 'In Backroom' },
-                        { id: 'display', label: 'On Display' },
+                        { id: 'all', label: `All (${ownedItems.length})` },
+                        { id: 'backroom', label: 'Backroom' },
+                        { id: 'display', label: 'Display' },
                         { id: 'transit', label: 'In Transit' },
                       ] as Array<{ id: WarehouseViewFilter; label: string }>
                     ).map((tab) => {
@@ -1196,7 +1510,7 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                           key={tab.id}
                           type="button"
                           onClick={() => setWarehouseFilter(tab.id)}
-                          className={`ui-btn min-h-[40px] px-3 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`ui-btn min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                             active
                               ? 'focus-ring-light bg-[#183C34] text-[#F6F2EA]'
                               : 'bg-[#FDFBF6] border border-[#E4DDD0] text-[#3C434A] hover:bg-[#EFECE4]'
@@ -1206,6 +1520,32 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                         </button>
                       );
                     })}
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-1 min-w-[200px] sm:flex-none">
+                    <label className="relative flex-1 sm:w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-[#596066] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        data-testid="warehouse-search-input"
+                        value={warehouseQuery}
+                        onChange={(e) => setWarehouseQuery(e.target.value)}
+                        placeholder="Search SKUs..."
+                        aria-label="Search owned warehouse products"
+                        className="w-full min-h-[38px] pl-8 pr-2.5 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] text-xs text-[#1A1F24] placeholder:text-[#64727D]"
+                      />
+                    </label>
+                    <select
+                      aria-label="Sort warehouse products"
+                      value={warehouseSort}
+                      onChange={(e) => setWarehouseSort(e.target.value as WarehouseSortMode)}
+                      className="min-h-[38px] px-2.5 rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] text-xs font-medium text-[#1A1F24] cursor-pointer"
+                    >
+                      <option value="name">Sort: A–Z</option>
+                      <option value="stock_desc">Stock: High → Low</option>
+                      <option value="stock_asc">Stock: Low → High</option>
+                      <option value="price_desc">Price: High → Low</option>
+                    </select>
                   </div>
                 </div>
 
@@ -1219,31 +1559,34 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                     <div className="font-display font-bold text-base text-[#1A1F24]">
                       {ownedItems.length === 0
                         ? 'No products in your store warehouse yet'
-                        : 'No owned products in this location'}
+                        : 'No matching owned products'}
                     </div>
                     <p className="text-xs text-[#596066] max-w-md mx-auto">
                       {ownedItems.length === 0
                         ? 'Place a wholesale delivery order to receive stock into your backroom racks.'
-                        : 'Switch location filters or place a new delivery order.'}
+                        : 'Clear your search or switch location filters to view all owned products.'}
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                      {warehouseFilter !== 'all' && ownedItems.length > 0 && (
+                      {(warehouseFilter !== 'all' || warehouseQuery.trim() !== '') && ownedItems.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => setWarehouseFilter('all')}
-                          className="ui-btn focus-ring-light min-h-[44px] px-4 rounded-xl bg-[#F6F2EA] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#1A1F24] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                          onClick={() => {
+                            setWarehouseFilter('all');
+                            setWarehouseQuery('');
+                          }}
+                          className="ui-btn focus-ring-light min-h-[42px] px-4 rounded-xl bg-[#F6F2EA] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-[#1A1F24] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
                         >
                           <Warehouse className="w-4 h-4" />
-                          Show All Owned Stock
+                          Reset Filters
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={openDeliveryOrderHub}
-                        className="ui-btn focus-ring-light min-h-[44px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] text-[#F6F2EA] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                        className="ui-btn focus-ring-light min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] text-[#F6F2EA] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
                       >
                         <Truck className="w-4 h-4" />
-                        Make a Delivery Order
+                        Order Wholesale
                       </button>
                     </div>
                   </div>
@@ -1270,12 +1613,16 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                         const isDefaultPrice = retailCents === p.defaultRetailPriceCents;
                         const atMinPrice = retailCents <= p.minPriceCents;
                         const atMaxPrice = retailCents >= p.maxPriceCents;
+                        const isSelected = inspectedSkuId === p.id;
 
                         return (
                           <div
                             key={p.id}
                             data-testid={`warehouse-item-${p.id}`}
-                            className="ui-card-interactive p-3.5 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] flex flex-col justify-between gap-3"
+                            onClick={() => setInspectedSkuId(p.id)}
+                            className={`ui-card-interactive p-3.5 rounded-xl bg-[#FDFBF6] border flex flex-col justify-between gap-3 cursor-pointer ${
+                              isSelected ? 'border-[#C4963D] ring-1 ring-[#C4963D]/35' : 'border-[#E4DDD0]'
+                            }`}
                           >
                             <div className="flex items-center gap-3">
                               <div
@@ -1307,7 +1654,10 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                             </div>
 
                             {/* Retail Price Adjustment ($0.05) */}
-                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#f1eadf]">
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center justify-between gap-2 pt-2 border-t border-[#f1eadf]"
+                            >
                               <div className="flex flex-col">
                                 <span className="text-[11px] font-medium text-[#596066]">
                                   Shelf Price
@@ -1705,12 +2055,39 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                       state.cashCents < EMPLOYEE_HIRE_COST_CENTS
                     }
                     onClick={onHireEmployee}
-                    className="ui-btn focus-ring-light min-h-[44px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                    className="ui-btn focus-ring-light min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <UserPlus className="w-4 h-4" />
                     Hire Associate ({formatMoney(EMPLOYEE_HIRE_COST_CENTS)})
                   </button>
                 </div>
+
+                {/* Role Filter Strip */}
+                {state.employees.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                    {(['all', 'auto', 'cashier', 'stocker', 'idle'] as const).map((role) => {
+                      const active = staffRoleFilter === role;
+                      const count =
+                        role === 'all'
+                          ? state.employees.length
+                          : state.employees.filter((e) => e.assignedTask === role).length;
+                      return (
+                        <button
+                          key={role}
+                          type="button"
+                          onClick={() => setStaffRoleFilter(role)}
+                          className={`ui-btn min-h-[36px] px-3 rounded-lg text-xs font-semibold capitalize cursor-pointer whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'focus-ring-light bg-[#183C34] text-[#F6F2EA]'
+                              : 'bg-[#FDFBF6] border border-[#E4DDD0] text-[#3C434A] hover:bg-[#EFECE4]'
+                          }`}
+                        >
+                          {role} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {state.employees.length === 0 ? (
                   <div className="p-6 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] text-center space-y-1">
@@ -1719,9 +2096,20 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                       Employees strictly perform their assigned role: Idle, Cashier, Stocker, or Auto.
                     </p>
                   </div>
+                ) : filteredEmployees.length === 0 ? (
+                  <div className="p-6 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] text-center space-y-2">
+                    <div className="font-semibold text-sm text-[#1A1F24] capitalize">No {staffRoleFilter} associates</div>
+                    <button
+                      type="button"
+                      onClick={() => setStaffRoleFilter('all')}
+                      className="text-xs font-semibold text-[#183C34] hover:underline cursor-pointer"
+                    >
+                      Show all ({state.employees.length})
+                    </button>
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {state.employees.map((emp) => (
+                    {filteredEmployees.map((emp) => (
                       <div
                         key={emp.id}
                         className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
@@ -1759,7 +2147,7 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                               </div>
                               {levelInfo.nextXp !== null && (
                                 <div className="h-1.5 rounded-full bg-[#E4DDD0] overflow-hidden">
-                                  <div className="h-full w-full origin-left bg-[#183C34]" style={{ transform: `scaleX(${levelInfo.progressPct / 100})` }} />
+                                  <div className="h-full w-full ui-gauge-fill bg-[#183C34]" style={{ transform: `scaleX(${levelInfo.progressPct / 100})` }} />
                                 </div>
                               )}
                             </div>
@@ -1829,126 +2217,165 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
               </>
             )}
 
-            {/* ==================== WINDOW 5: FINANCES ==================== */}
+            {/* ==================== WINDOW 5: FINANCES (BRANCHED) ==================== */}
             {section === 'finances' && (
               <>
-                <h1 className="font-display text-2xl font-bold text-[#1A1F24]">
-                  Financial Ledger
-                </h1>
-
-                {/* Intraday P&L */}
-                <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
-                  <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                    Day {state.day} Intraday Statement
-                  </h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono-num">
-                    <div className="p-2.5 rounded-xl bg-[#F6F2EA]">
-                      <div className="text-[11px] font-sans text-[#596066]">Gross Sales</div>
-                      <div className="text-sm font-bold text-[#1E6B52]">
-                        +{formatMoney(state.todayRevenueCents)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#F6F2EA]">
-                      <div className="text-[11px] font-sans text-[#596066]">COGS (Sold Goods)</div>
-                      <div className="text-sm font-bold text-[#596066]">
-                        -{formatMoney(state.todayCogsCents)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#F6F2EA]">
-                      <div className="text-[11px] font-sans text-[#596066]">Wholesale Orders</div>
-                      <div className="text-sm font-bold text-[#596066]">
-                        -{formatMoney(state.todayWholesaleSpentCents)}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#F6F2EA]">
-                      <div className="text-[11px] font-sans text-[#596066]">Build CapEx / Refunds</div>
-                      <div className="text-sm font-bold text-[#596066]">
-                        -{formatMoney(state.todayBuildSpentCents)} / +{formatMoney(state.todayRefundsReceivedCents)}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-xs text-[#596066] font-mono-num">
-                    Est. Midnight Overhead: Rent {formatMoney(dailyRentCents)} + Base Wages{' '}
-                    {formatMoney(wageBreakdown.baseCents)}
-                    {wageBreakdown.overtimeCents > 0
-                      ? ` + Overtime (${schedule.overtimeHours}h) ${formatMoney(wageBreakdown.overtimeCents)}`
-                      : ''}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <h1 className="font-display text-2xl font-bold text-[#1A1F24]">
+                    Financial Ledger
+                  </h1>
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#EFECE4] border border-[#E4DDD0]">
+                    {(
+                      [
+                        { id: 'summary' as const, label: 'Summary & Overhead' },
+                        { id: 'history' as const, label: `Daily History (${state.history.length})` },
+                      ]
+                    ).map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        data-testid={`finance-branch-${b.id}`}
+                        onClick={() => {
+                          setSlideDir(b.id === 'history' ? 'forward' : 'back');
+                          setFinanceBranch(b.id);
+                        }}
+                        className={`ui-btn min-h-[34px] px-3 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                          financeBranch === b.id
+                            ? 'bg-[#FDFBF6] text-[#183C34] shadow-xs'
+                            : 'text-[#596066] hover:text-[#1A1F24]'
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {/* Historical Ledger Table */}
-                <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
-                  <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                    Daily History ({state.history.length} closed day{state.history.length === 1 ? '' : 's'})
-                  </h2>
-                  {state.history.length === 0 ? (
-                    <p className="text-xs text-[#596066]">
-                      Completed daily closing ledgers will be recorded automatically at midnight (00:00) each day.
-                    </p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-xs text-left font-mono-num border-collapse">
-                        <thead>
-                          <tr className="border-b border-[#E4DDD0] text-[#596066] font-sans">
-                            <th className="py-2 pr-3">Day</th>
-                            <th className="py-2 pr-3">Revenue</th>
-                            <th className="py-2 pr-3">Gross Profit</th>
-                            <th className="py-2 pr-3">Wholesale</th>
-                            <th className="py-2 pr-3">Wages+Rent</th>
-                            <th className="py-2 pr-3">Net</th>
-                            <th className="py-2 pr-3">Ending Cash</th>
-                            <th className="py-2">Served/Left</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#f1eadf]">
-                          {state.history.map((h, idx) => (
-                            <tr key={`${h.day}-${idx}`}>
-                              <td className="py-2 pr-3 font-bold">D{h.day}</td>
-                              <td className="py-2 pr-3 text-[#1E6B52]">{formatMoney(h.revenueCents)}</td>
-                              <td className="py-2 pr-3">{formatMoney(h.grossProfitCents)}</td>
-                              <td className="py-2 pr-3">{formatMoney(h.wholesaleSpentCents)}</td>
-                              <td className="py-2 pr-3">
-                                {formatMoney(h.wagesPaidCents + h.rentPaidCents)}
-                                {(h.overtimeWagesPaidCents ?? 0) > 0 && (
-                                  <span className="text-[10px] text-[#B45309] ml-1">
-                                    (+{formatMoney(h.overtimeWagesPaidCents)} OT)
-                                  </span>
-                                )}
-                              </td>
-                              <td
-                                className={`py-2 pr-3 font-bold ${
-                                  h.netProfitCents >= 0 ? 'text-[#1E6B52]' : 'text-[#B42318]'
-                                }`}
-                              >
-                                {h.netProfitCents >= 0 ? '+' : ''}
-                                {formatMoney(h.netProfitCents)}
-                              </td>
-                              <td className="py-2 pr-3">{formatMoney(h.endingCashCents)}</td>
-                              <td className="py-2">
-                                {h.customersServed}/{h.customersAbandoned}
-                              </td>
+                {financeBranch === 'summary' ? (
+                  <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3">
+                    <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                      Day {state.day} Intraday Statement
+                    </h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono-num">
+                      <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                        <div className="text-[11px] font-sans text-[#596066]">Gross Sales</div>
+                        <div className="text-base font-bold text-[#1E6B52] mt-0.5">
+                          +{formatMoney(state.todayRevenueCents)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                        <div className="text-[11px] font-sans text-[#596066]">COGS (Sold Goods)</div>
+                        <div className="text-base font-bold text-[#596066] mt-0.5">
+                          -{formatMoney(state.todayCogsCents)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                        <div className="text-[11px] font-sans text-[#596066]">Wholesale Orders</div>
+                        <div className="text-base font-bold text-[#596066] mt-0.5">
+                          -{formatMoney(state.todayWholesaleSpentCents)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                        <div className="text-[11px] font-sans text-[#596066]">Build CapEx / Refunds</div>
+                        <div className="text-base font-bold text-[#596066] mt-0.5">
+                          -{formatMoney(state.todayBuildSpentCents)} / +{formatMoney(state.todayRefundsReceivedCents)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="pt-2 border-t border-[#E4DDD0] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num text-[#596066]">
+                      <span>
+                        Est. Midnight Overhead: Rent <strong className="text-[#1A1F24]">{formatMoney(dailyRentCents)}</strong> + Base Wages{' '}
+                        <strong className="text-[#1A1F24]">{formatMoney(wageBreakdown.baseCents)}</strong>
+                        {wageBreakdown.overtimeCents > 0
+                          ? ` + Overtime (${schedule.overtimeHours}h) ${formatMoney(wageBreakdown.overtimeCents)}`
+                          : ''}
+                      </span>
+                      <span>
+                        Total Projected <strong className="text-[#B45309]">{formatMoney(dailyRentCents + wageBreakdown.totalCents)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
+                    <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                      Closed Days ({state.history.length})
+                    </h2>
+                    {state.history.length === 0 ? (
+                      <p className="text-xs text-[#596066]">
+                        Completed daily closing ledgers will be recorded automatically at midnight (00:00) each day.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-left font-mono-num border-collapse">
+                          <thead>
+                            <tr className="border-b border-[#E4DDD0] text-[#596066] font-sans">
+                              <th className="py-2 pr-3">Day</th>
+                              <th className="py-2 pr-3">Revenue</th>
+                              <th className="py-2 pr-3">Gross Profit</th>
+                              <th className="py-2 pr-3">Wholesale</th>
+                              <th className="py-2 pr-3">Wages+Rent</th>
+                              <th className="py-2 pr-3">Net</th>
+                              <th className="py-2 pr-3">Ending Cash</th>
+                              <th className="py-2">Served/Left</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
+                          </thead>
+                          <tbody className="divide-y divide-[#f1eadf]">
+                            {state.history.map((h, idx) => (
+                              <tr key={`${h.day}-${idx}`}>
+                                <td className="py-2 pr-3 font-bold">D{h.day}</td>
+                                <td className="py-2 pr-3 text-[#1E6B52]">{formatMoney(h.revenueCents)}</td>
+                                <td className="py-2 pr-3">{formatMoney(h.grossProfitCents)}</td>
+                                <td className="py-2 pr-3">{formatMoney(h.wholesaleSpentCents)}</td>
+                                <td className="py-2 pr-3">
+                                  {formatMoney(h.wagesPaidCents + h.rentPaidCents)}
+                                  {(h.overtimeWagesPaidCents ?? 0) > 0 && (
+                                    <span className="text-[10px] text-[#B45309] ml-1">
+                                      (+{formatMoney(h.overtimeWagesPaidCents)} OT)
+                                    </span>
+                                  )}
+                                </td>
+                                <td
+                                  className={`py-2 pr-3 font-bold ${
+                                    h.netProfitCents >= 0 ? 'text-[#1E6B52]' : 'text-[#B42318]'
+                                  }`}
+                                >
+                                  {h.netProfitCents >= 0 ? '+' : ''}
+                                  {formatMoney(h.netProfitCents)}
+                                </td>
+                                <td className="py-2 pr-3">{formatMoney(h.endingCashCents)}</td>
+                                <td className="py-2">
+                                  {h.customersServed}/{h.customersAbandoned}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
 
-            {/* ==================== WINDOW 6: OPERATIONS ==================== */}
+            {/* ==================== WINDOW 6: OPERATIONS (4 BRANCHES) ==================== */}
             {section === 'operations' && (
               <>
                 <h1 className="font-display text-2xl font-bold text-[#1A1F24]">
-                  Expand & Operations
+                  {expandBranch === 'land'
+                    ? 'Land & Multi-Floor Expansion'
+                    : expandBranch === 'growth'
+                    ? 'Operating Hours & Store Tier'
+                    : expandBranch === 'marketing'
+                    ? 'Ranges & Marketing'
+                    : 'Supplier Shipments'}
                 </h1>
 
-                {/* B333 & B025: Land Chunks Map + Multi-Floor & Operating Hours */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                  {/* B333: 10x10 Chunk Expansion Map */}
-                  <div
-                    data-testid="land-expansion-card"
+                {/* BRANCH 1: LAND & FLOORS */}
+                {expandBranch === 'land' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* B333: 10x10 Chunk Expansion Map */}
+                    <div
+                      data-testid="land-expansion-card"
                     className="lg:col-span-6 p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2065,185 +2492,271 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                         Upper floors mirror your ground plot footprint (+{formatMoney(FLOOR_EXTRA_RENT_CENTS)}/day rent per upper floor).
                       </p>
                     </div>
-
-                    {/* B338: Operating Hours & Schedule */}
-                    <div
-                      data-testid="operating-hours-card"
-                      className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-1.5">
-                          <Clock className="w-4 h-4 text-[#183C34]" />
-                          Operating Hours
-                        </h2>
-                        <span
-                          className={`text-xs font-bold uppercase ${
-                            isStoreOpen ? 'text-[#1E6B52]' : 'text-[#B45309]'
-                          }`}
-                        >
-                          {isStoreOpen ? 'Open Now' : 'Closed'}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 text-xs font-mono-num">
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[10px] font-sans text-[#596066]">Schedule</div>
-                          <div className="font-bold text-[#1A1F24]">
-                            {formatHourMinute24(schedule.openMinute)}–{formatHourMinute24(schedule.closeMinute)}
-                          </div>
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[10px] font-sans text-[#596066]">Daily Open</div>
-                          <div className="font-bold text-[#183C34]">{schedule.openHours} hrs</div>
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
-                          <div className="text-[10px] font-sans text-[#596066]">Staff Overtime</div>
-                          <div className="font-bold text-[#B45309]">
-                            {schedule.overtimeHours > 0 ? `+${schedule.overtimeHours}h (2×)` : 'None'}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {nextHourUpgradeCost !== null && (
-                          <button
-                            type="button"
-                            data-testid="upgrade-hours-btn"
-                            disabled={state.cashCents < nextHourUpgradeCost}
-                            onClick={onUpgradeOperatingHours}
-                            className="ui-btn focus-ring-light flex-1 min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            Extend +1 Hour ({operatingUpgrades}/{MAX_OPERATING_HOUR_UPGRADES}) — {formatMoney(nextHourUpgradeCost)}
-                          </button>
-                        )}
-                        {!isStoreOpen && (
-                          <button
-                            type="button"
-                            onClick={onQuickForward}
-                            className="ui-btn min-h-[42px] px-3.5 rounded-xl bg-[#F6EEE0] border border-[#C4963D]/50 hover:bg-[#E2CFA8] text-[#92400e] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                          >
-                            <SkipForward className="w-3.5 h-3.5" />
-                            Fast-Forward to Open
-                          </button>
-                        )}
-                      </div>
-                    </div>
                   </div>
                 </div>
+                )}
 
-                {/* B336: Progressive Product Ranges */}
-                <div
-                  data-testid="product-ranges-card"
-                  className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-1.5">
-                      <Tag className="w-4 h-4 text-[#183C34]" />
-                      Product Range Licenses
-                    </h2>
-                    <span className="font-mono-num text-xs text-[#596066]">
-                      {unlockedCategories.length} / {CATEGORY_LIST.length} categories orderable
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {PRODUCT_UNLOCK_PACKS.map((pack) => {
-                      const unlocked = pack.categoryIds.every((cid) =>
-                        (state.unlockedCategoryIds ?? []).includes(cid)
-                      );
-                      const affordable = state.cashCents >= pack.costCents;
-                      return (
-                        <div
-                          key={pack.id}
-                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
-                            unlocked
-                              ? 'bg-[#EFECE4] border-[#183C34]/40'
-                              : 'bg-[#F6F2EA] border-[#E4DDD0]'
-                          }`}
-                        >
-                          <div className="space-y-1">
-                            <div className="text-xs font-bold text-[#1A1F24]">{pack.name}</div>
-                            <p className="text-[11px] text-[#596066]">{pack.description}</p>
-                            <div className="text-[10px] font-medium text-[#183C34]">
-                              {pack.categoryIds.map((cid) => CATEGORIES[cid]?.shortName ?? cid).join(' · ')}
+                {/* BRANCH 2: HOURS & GROWTH */}
+                {expandBranch === 'growth' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-6 space-y-4">
+                      {/* B338: Operating Hours & Schedule */}
+                      <div
+                        data-testid="operating-hours-card"
+                        className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-1.5">
+                            <Clock className="w-4 h-4 text-[#183C34]" />
+                            Operating Hours
+                          </h2>
+                          <span
+                            className={`text-xs font-semibold ${
+                              isStoreOpen ? 'text-[#1E6B52]' : 'text-[#B45309]'
+                            }`}
+                          >
+                            {isStoreOpen ? 'Open Now' : 'Closed'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-xs font-mono-num">
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[10px] font-sans text-[#596066]">Schedule</div>
+                            <div className="font-bold text-[#1A1F24]">
+                              {formatHourMinute24(schedule.openMinute)}–{formatHourMinute24(schedule.closeMinute)}
                             </div>
                           </div>
-                          {unlocked ? (
-                            <div className="text-xs font-bold text-[#1E6B52]">Unlocked ✓</div>
-                          ) : (
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[10px] font-sans text-[#596066]">Daily Open</div>
+                            <div className="font-bold text-[#183C34]">{schedule.openHours} hrs</div>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0]">
+                            <div className="text-[10px] font-sans text-[#596066]">Staff Overtime</div>
+                            <div className="font-bold text-[#B45309]">
+                              {schedule.overtimeHours > 0 ? `+${schedule.overtimeHours}h (2×)` : 'None'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {nextHourUpgradeCost !== null && (
                             <button
                               type="button"
-                              data-testid={`unlock-pack-${pack.id}`}
-                              disabled={!affordable}
-                              onClick={() => onUnlockProductPack(pack.id)}
-                              className="ui-btn focus-ring-light w-full min-h-[38px] px-3 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer"
+                              data-testid="upgrade-hours-btn"
+                              disabled={state.cashCents < nextHourUpgradeCost}
+                              onClick={onUpgradeOperatingHours}
+                              className="ui-btn focus-ring-light flex-1 min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer whitespace-nowrap"
                             >
-                              Unlock — {formatMoney(pack.costCents)}
+                              Extend +1 Hour ({operatingUpgrades}/{MAX_OPERATING_HOUR_UPGRADES}) — {formatMoney(nextHourUpgradeCost)}
+                            </button>
+                          )}
+                          {!isStoreOpen && (
+                            <button
+                              type="button"
+                              onClick={onQuickForward}
+                              className="ui-btn min-h-[42px] px-3.5 rounded-xl bg-[#F6EEE0] border border-[#C4963D]/50 hover:bg-[#E2CFA8] text-[#92400e] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <SkipForward className="w-3.5 h-3.5" />
+                              Fast-Forward to Open
                             </button>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                      </div>
 
-                {/* B013: Marketing Campaigns */}
-                <div
-                  data-testid="marketing-campaigns-card"
-                  className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-1.5">
-                      <Megaphone className="w-4 h-4 text-[#183C34]" />
-                      Marketing Campaigns
-                    </h2>
-                    {state.activeCampaign && (
-                      <span className="font-mono-num text-xs font-bold text-[#B45309]">
-                        Active: {state.activeCampaign.name} ({Math.max(1, Math.ceil(state.activeCampaign.remainingOpenMinutes / 60))}h left)
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {MARKETING_CAMPAIGN_LIST.map((camp) => {
-                      const isActive = state.activeCampaign?.id === camp.id;
-                      const busy = Boolean(state.activeCampaign);
-                      const affordable = state.cashCents >= camp.costCents;
-                      return (
-                        <div
-                          key={camp.id}
-                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
-                            isActive
-                              ? 'bg-[#EFECE4] border-[#183C34]'
-                              : 'bg-[#F6F2EA] border-[#E4DDD0]'
-                          }`}
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-[#1A1F24]">{camp.name}</span>
-                              <span className="font-mono-num text-[11px] font-bold text-[#1E6B52]">
-                                +{Math.round((camp.trafficMultiplier - 1) * 100)}%
+                      {/* Rooms Summary */}
+                      <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
+                        <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                          Floorplan Rooms ({rooms.length})
+                        </h2>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          {rooms.map((r, i) => (
+                            <div
+                              key={r.id}
+                              className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0] flex justify-between gap-2"
+                            >
+                              <span className="font-semibold">
+                                Room {i + 1} · {r.zone === 'retail' ? 'Retail Floor' : 'Storage Room'}
+                              </span>
+                              <span className="font-mono-num text-[#596066] shrink-0">
+                                {r.tileCount}t · {r.fixtureIds.length}f
                               </span>
                             </div>
-                            <p className="text-[11px] text-[#596066]">{camp.description}</p>
-                          </div>
-                          <button
-                            type="button"
-                            data-testid={`launch-campaign-${camp.id}`}
-                            disabled={busy || !affordable}
-                            onClick={() => onStartMarketingCampaign(camp.id)}
-                            className="ui-btn focus-ring-light w-full min-h-[38px] px-3 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer"
-                          >
-                            {isActive
-                              ? 'Running Now'
-                              : busy
-                              ? 'Campaign Active'
-                              : `Launch — ${formatMoney(camp.costCents)}`}
-                          </button>
+                          ))}
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                      </div>
+                    </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                  {/* Active & Recent Orders */}
+                    {/* Operational Store Tier (Staff Cap & Shopper Tempo) */}
+                    <div className="lg:col-span-6 p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3">
+                      <h2 className="font-display text-base font-bold text-[#1A1F24]">
+                        Store Operating Tier
+                      </h2>
+                      <div className="grid grid-cols-1 gap-2.5">
+                        {([1, 2, 3] as const).map((lvl) => {
+                          const t = STORE_TIERS[lvl];
+                          const current = state.storeLevel === lvl;
+                          const unlocked = state.storeLevel >= lvl;
+                          return (
+                            <div
+                              key={lvl}
+                              className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                                current
+                                  ? 'bg-[#EFECE4] border-[#183C34]'
+                                  : 'bg-[#F6F2EA] border-[#E4DDD0]'
+                              }`}
+                            >
+                              <div>
+                                <div className="text-xs font-bold text-[#1A1F24]">
+                                  Tier {lvl}: {t.name}
+                                </div>
+                                <div className="text-[11px] text-[#596066] font-mono-num mt-0.5">
+                                  Rent {formatMoney(t.dailyRentCents)}/day · Staff {t.maxEmployees} · Shoppers {t.maxCustomers}
+                                </div>
+                              </div>
+                              <div className="text-[11px] font-semibold text-[#183C34] shrink-0">
+                                {current
+                                  ? 'Current'
+                                  : unlocked
+                                  ? 'Completed'
+                                  : formatMoney(t.upgradeCostCents)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {nextTier && (
+                        <button
+                          type="button"
+                          disabled={state.cashCents < nextTier.upgradeCostCents}
+                          onClick={onExpandStore}
+                          className="ui-btn focus-ring-light w-full min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          Upgrade to {nextTier.name} — {formatMoney(nextTier.upgradeCostCents)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* BRANCH 3: RANGES & MARKETING */}
+                {expandBranch === 'marketing' && (
+                  <div className="space-y-4">
+                    {/* B336: Progressive Product Ranges */}
+                    <div
+                      data-testid="product-ranges-card"
+                      className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-1.5">
+                          <Tag className="w-4 h-4 text-[#183C34]" />
+                          Product Range Licenses
+                        </h2>
+                        <span className="font-mono-num text-xs text-[#596066]">
+                          {unlockedCategories.length} / {CATEGORY_LIST.length} categories orderable
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {PRODUCT_UNLOCK_PACKS.map((pack) => {
+                          const unlocked = pack.categoryIds.every((cid) =>
+                            (state.unlockedCategoryIds ?? []).includes(cid)
+                          );
+                          const affordable = state.cashCents >= pack.costCents;
+                          return (
+                            <div
+                              key={pack.id}
+                              className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                                unlocked
+                                  ? 'bg-[#EFECE4] border-[#183C34]/40'
+                                  : 'bg-[#F6F2EA] border-[#E4DDD0]'
+                              }`}
+                            >
+                              <div className="space-y-1">
+                                <div className="text-xs font-bold text-[#1A1F24]">{pack.name}</div>
+                                <p className="text-[11px] text-[#596066]">{pack.description}</p>
+                                <div className="text-[10px] font-medium text-[#183C34]">
+                                  {pack.categoryIds.map((cid) => CATEGORIES[cid]?.shortName ?? cid).join(' · ')}
+                                </div>
+                              </div>
+                              {unlocked ? (
+                                <div className="text-xs font-bold text-[#1E6B52]">Unlocked ✓</div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid={`unlock-pack-${pack.id}`}
+                                  disabled={!affordable}
+                                  onClick={() => onUnlockProductPack(pack.id)}
+                                  className="ui-btn focus-ring-light w-full min-h-[38px] px-3 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer"
+                                >
+                                  Unlock — {formatMoney(pack.costCents)}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* B013: Marketing Campaigns */}
+                    <div
+                      data-testid="marketing-campaigns-card"
+                      className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-display text-base font-bold text-[#1A1F24] inline-flex items-center gap-1.5">
+                          <Megaphone className="w-4 h-4 text-[#183C34]" />
+                          Marketing Campaigns
+                        </h2>
+                        {state.activeCampaign && (
+                          <span className="font-mono-num text-xs font-bold text-[#B45309]">
+                            Active: {state.activeCampaign.name} ({Math.max(1, Math.ceil(state.activeCampaign.remainingOpenMinutes / 60))}h left)
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {MARKETING_CAMPAIGN_LIST.map((camp) => {
+                          const isActive = state.activeCampaign?.id === camp.id;
+                          const busy = Boolean(state.activeCampaign);
+                          const affordable = state.cashCents >= camp.costCents;
+                          return (
+                            <div
+                              key={camp.id}
+                              className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                                isActive
+                                  ? 'bg-[#EFECE4] border-[#183C34]'
+                                  : 'bg-[#F6F2EA] border-[#E4DDD0]'
+                              }`}
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-bold text-[#1A1F24]">{camp.name}</span>
+                                  <span className="font-mono-num text-[11px] font-bold text-[#1E6B52]">
+                                    +{Math.round((camp.trafficMultiplier - 1) * 100)}%
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#596066]">{camp.description}</p>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`launch-campaign-${camp.id}`}
+                                disabled={busy || !affordable}
+                                onClick={() => onStartMarketingCampaign(camp.id)}
+                                className="ui-btn focus-ring-light w-full min-h-[38px] px-3 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer"
+                              >
+                                {isActive
+                                  ? 'Running Now'
+                                  : busy
+                                  ? 'Campaign Active'
+                                  : `Launch — ${formatMoney(camp.costCents)}`}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* BRANCH 4: SHIPMENTS */}
+                {expandBranch === 'shipments' && (
                   <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="font-display text-base font-bold text-[#1A1F24]">
@@ -2254,12 +2767,12 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                         onClick={openDeliveryOrderHub}
                         className="text-xs font-semibold text-[#183C34] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        Make Delivery Order
+                        Order Wholesale
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     {state.orders.length === 0 ? (
-                      <div className="py-4 text-center space-y-2">
+                      <div className="py-6 text-center space-y-2">
                         <EmptyStateArt variant="cart" className="w-12 h-10 mx-auto" />
                         <p className="text-xs text-[#596066]">
                           No delivery orders placed yet. Open Order Wholesale to purchase stock.
@@ -2306,141 +2819,248 @@ export const StoreManagementView: React.FC<StoreManagementViewProps> = ({
                       </div>
                     )}
                   </div>
-
-                  {/* Rooms Summary */}
-                  <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-2.5">
-                    <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                      Floorplan Rooms ({rooms.length})
-                    </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                      {rooms.map((r, i) => (
-                        <div
-                          key={r.id}
-                          className="p-2.5 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0] flex justify-between gap-2"
-                        >
-                          <span className="font-semibold">
-                            Room {i + 1} · {r.zone === 'retail' ? 'Retail Floor' : 'Storage Room'}
-                          </span>
-                          <span className="font-mono-num text-[#596066] shrink-0">
-                            {r.tileCount}t · {r.fixtureIds.length}f
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Operational Store Tier (Staff Cap & Shopper Tempo) */}
-                <div className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4DDD0] space-y-3">
-                  <h2 className="font-display text-base font-bold text-[#1A1F24]">
-                    Store Operating Tier
-                  </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {([1, 2, 3] as const).map((lvl) => {
-                      const t = STORE_TIERS[lvl];
-                      const current = state.storeLevel === lvl;
-                      const unlocked = state.storeLevel >= lvl;
-                      return (
-                        <div
-                          key={lvl}
-                          className={`p-3 rounded-xl border ${
-                            current
-                              ? 'bg-[#EFECE4] border-[#183C34]'
-                              : 'bg-[#F6F2EA] border-[#E4DDD0]'
-                          }`}
-                        >
-                          <div className="text-xs font-bold text-[#1A1F24]">
-                            Tier {lvl}: {t.name}
-                          </div>
-                          <div className="text-[11px] text-[#596066] font-mono-num mt-1 space-y-0.5">
-                            <div>Base Rent: {formatMoney(t.dailyRentCents)}/day</div>
-                            <div>Max Staff: {t.maxEmployees} · Max Shoppers: {t.maxCustomers}</div>
-                          </div>
-                          <div className="mt-2 text-[11px] font-semibold text-[#183C34]">
-                            {current
-                              ? 'Current Tier'
-                              : unlocked
-                              ? 'Completed'
-                              : `Upgrade: ${formatMoney(t.upgradeCostCents)}`}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {nextTier && (
-                    <button
-                      type="button"
-                      disabled={state.cashCents < nextTier.upgradeCostCents}
-                      onClick={onExpandStore}
-                      className="ui-btn focus-ring-light min-h-[44px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      Upgrade to {nextTier.name} (Staff {nextTier.maxEmployees} · Shoppers {nextTier.maxCustomers}) —{' '}
-                      {formatMoney(nextTier.upgradeCostCents)}
-                    </button>
-                  )}
-                </div>
+                )}
               </>
             )}
           </div>
         </div>
 
-        {/* DOCKED DELIVERY ORDER CHECKOUT BAR (ONLY IN MAKE ORDER WINDOW WHEN CART NON-EMPTY) */}
+        {/* SLIDE-OVER SKU PRICING & PLACEMENT INSPECTOR DRAWER */}
+        {section === 'warehouse' && inspectedItem && (() => {
+          const p = inspectedItem.product;
+          const retailCents = state.pricesBySkuCents[p.id] ?? p.defaultRetailPriceCents;
+          const marginCents = retailCents - p.wholesaleCostCents;
+          const marginPct = p.wholesaleCostCents > 0 ? Math.round((marginCents / p.wholesaleCostCents) * 100) : 0;
+          const atMin = retailCents <= p.minPriceCents;
+          const atMax = retailCents >= p.maxPriceCents;
+          return (
+            <aside
+              data-testid="warehouse-sku-drawer"
+              aria-label={`${p.name} inspector`}
+              className="ui-anim-drawer-right absolute top-0 right-0 bottom-0 w-full max-w-[340px] z-30 bg-[#FDFBF6] border-l border-[#D8D0C2] shadow-2xl flex flex-col"
+            >
+              <div className="px-4 py-3 border-b border-[#E4DDD0] bg-[#EFECE4] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[#596066]">{CATEGORIES[p.categoryId]?.name ?? p.categoryId}</div>
+                  <h2 className="font-display text-base font-bold text-[#1A1F24] truncate">{p.name}</h2>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close SKU inspector"
+                  onClick={() => setInspectedSkuId(null)}
+                  className="min-w-[34px] min-h-[34px] rounded-lg hover:bg-[#E4DDD0] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4 text-[#596066]" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto drawer-scroll p-4 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div
+                    className="w-16 h-16 rounded-xl border border-[#E4DDD0] flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: `${p.secondaryHex}28` }}
+                  >
+                    <ProductVisualIcon archetypeId={p.packagingArchetypeId} accentHex={p.accentHex} secondaryHex={p.secondaryHex} size={48} />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-mono-num text-xl font-bold text-[#183C34]">{inspectedItem.totalOwned} owned</div>
+                    <ShelvingCompatibilityBadge product={p} size="sm" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center font-mono-num text-xs">
+                  <div className="p-2.5 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0]">
+                    <div className="text-[10px] font-sans text-[#596066]">Backroom</div>
+                    <div className="font-bold text-[#1A1F24] mt-0.5">{inspectedItem.storageQty}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0]">
+                    <div className="text-[10px] font-sans text-[#596066]">Display</div>
+                    <div className="font-bold text-[#183C34] mt-0.5">{inspectedItem.displayQty}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#F6F2EA] border border-[#E4DDD0]">
+                    <div className="text-[10px] font-sans text-[#596066]">Transit</div>
+                    <div className="font-bold text-[#B45309] mt-0.5">{inspectedItem.transitQty}</div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-[#F6F2EA] border border-[#E4DDD0] space-y-2.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#596066]">Wholesale Cost</span>
+                    <span className="font-mono-num font-bold text-[#1A1F24]">{formatMoney(p.wholesaleCostCents)}/u</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[#596066]">Unit Margin</span>
+                    <span className={`font-mono-num font-bold ${marginCents >= 0 ? 'text-[#1E6B52]' : 'text-[#B42318]'}`}>
+                      {marginCents >= 0 ? '+' : ''}{formatMoney(marginCents)} ({marginPct}%)
+                    </span>
+                  </div>
+                  <div className="pt-2 border-t border-[#E4DDD0] flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={atMin}
+                      onMouseDown={() => startPriceHold(p.id, -1)}
+                      onMouseUp={stopPriceHold}
+                      onMouseLeave={stopPriceHold}
+                      className="ui-btn min-w-[40px] min-h-[40px] rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <div className="text-center">
+                      <div className="font-mono-num text-lg font-bold text-[#183C34]">{formatMoney(retailCents)}</div>
+                      <div className="text-[10px] font-mono-num text-[#596066]">
+                        Range {formatMoney(p.minPriceCents)}–{formatMoney(p.maxPriceCents)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={atMax}
+                      onMouseDown={() => startPriceHold(p.id, 1)}
+                      onMouseUp={stopPriceHold}
+                      onMouseLeave={stopPriceHold}
+                      className="ui-btn min-w-[40px] min-h-[40px] rounded-lg bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {retailCents !== p.defaultRetailPriceCents && (
+                    <button
+                      type="button"
+                      onClick={() => onResetPrice(p.id)}
+                      className="w-full min-h-[34px] rounded-lg border border-[#D8D0C2] bg-[#FDFBF6] hover:bg-[#ECE5D7] text-xs font-semibold text-[#596066] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset to {formatMoney(p.defaultRetailPriceCents)}
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectedSkuId(null);
+                    setSelectedCategoryId(p.categoryId);
+                    setShowActiveProductsOnly(false);
+                    setSlideDir('forward');
+                    setSection('order');
+                  }}
+                  className="ui-btn focus-ring-light w-full min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] text-[#F6F2EA] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Truck className="w-4 h-4" />
+                  Order More {p.shortName}
+                </button>
+              </div>
+            </aside>
+          );
+        })()}
+
+        {/* DOCKED DELIVERY ORDER CHECKOUT BAR WITH COLLAPSIBLE CART DRAWER */}
         {section === 'order' && cartSummary.totalCases > 0 && (
           <div
             data-testid="order-cart-bar"
-            className="ui-anim-sheet shrink-0 border-t border-[#D8D0C2] bg-[#EFECE4] px-3 sm:px-5 py-2.5"
+            className="ui-anim-sheet shrink-0 border-t border-[#D8D0C2] bg-[#EFECE4]"
           >
-            <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-3 min-w-0">
-                <Truck className="w-4 h-4 text-[#183C34] shrink-0" />
-                <div className="font-mono-num text-xs text-[#1A1F24]">
-                  <span className="font-bold">
-                    {cartSummary.totalCases} {cartSummary.totalCases === 1 ? 'case' : 'cases'}
-                  </span>{' '}
-                  ({cartSummary.totalUnits} u) ·{' '}
-                  <span className="font-bold text-[#183C34]">
-                    {formatMoney(cartSummary.totalCostCents)}
-                  </span>
-                  {cartSummary.groups.length > 1 && (
-                    <span className="text-[#596066]">
-                      {' '}
-                      · {cartSummary.groups.length} dispatches
-                    </span>
-                  )}
-                  {cartSummary.totalCostCents > state.cashCents && (
-                    <span className="text-[#B42318] font-sans font-semibold ml-2">
-                      Insufficient cash
-                    </span>
-                  )}
-                  {cartSummary.totalUnits > totalFree && (
-                    <span className="text-[#B42318] font-sans font-semibold ml-2">
-                      Exceeds free warehouse space
-                    </span>
-                  )}
+            {cartDrawerOpen && (
+              <div
+                data-testid="order-cart-drawer"
+                className="ui-anim-fade-up border-b border-[#D8D0C2] bg-[#FDFBF6] px-3 sm:px-5 py-3 max-h-[210px] overflow-y-auto drawer-scroll"
+              >
+                <div className="max-w-6xl mx-auto space-y-2">
+                  {cartSummary.groups.flatMap((g) => g.items).map((entry) => {
+                    const prod = PRODUCTS[entry.skuId];
+                    if (!prod) return null;
+                    return (
+                      <div key={entry.skuId} className="flex items-center justify-between gap-2 text-xs py-1.5 border-b border-[#E4DDD0] last:border-b-0">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#1A1F24] truncate">{prod.name}</div>
+                          <div className="font-mono-num text-[11px] text-[#596066]">
+                            {entry.units}u · {formatMoney(entry.costCents)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Decrease ${prod.name} cases`}
+                            onClick={() => adjustOrderCart(entry.skuId, -1)}
+                            className="min-w-[30px] min-h-[30px] rounded-md border border-[#D8D0C2] bg-[#F6F2EA] hover:bg-[#ECE5D7] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="font-mono-num font-bold min-w-[26px] text-center">{entry.cases}</span>
+                          <button
+                            type="button"
+                            aria-label={`Increase ${prod.name} cases`}
+                            onClick={() => adjustOrderCart(entry.skuId, 1)}
+                            className="min-w-[30px] min-h-[30px] rounded-md bg-[#183C34] text-[#F6F2EA] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
+            )}
+            <div className="px-3 sm:px-5 py-2.5">
+              <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  data-testid="order-cart-toggle"
+                  aria-expanded={cartDrawerOpen}
+                  onClick={() => setCartDrawerOpen((v) => !v)}
+                  className="flex items-center gap-2.5 min-w-0 cursor-pointer text-left"
+                >
+                  <Truck className="w-4 h-4 text-[#183C34] shrink-0" />
+                  <div className="font-mono-num text-xs text-[#1A1F24]">
+                    <span className="font-bold">
+                      {cartSummary.totalCases} {cartSummary.totalCases === 1 ? 'case' : 'cases'}
+                    </span>{' '}
+                    ({cartSummary.totalUnits} u) ·{' '}
+                    <span className="font-bold text-[#183C34]">
+                      {formatMoney(cartSummary.totalCostCents)}
+                    </span>
+                    {cartSummary.groups.length > 1 && (
+                      <span className="text-[#596066]">
+                        {' '}· {cartSummary.groups.length} dispatches
+                      </span>
+                    )}
+                    {cartSummary.totalCostCents > state.cashCents && (
+                      <span className="text-[#B42318] font-sans font-semibold ml-2">
+                        Insufficient cash
+                      </span>
+                    )}
+                    {cartSummary.totalUnits > totalFree && (
+                      <span className="text-[#B42318] font-sans font-semibold ml-2">
+                        Exceeds free warehouse space
+                      </span>
+                    )}
+                  </div>
+                  {cartDrawerOpen ? <ChevronDown className="w-4 h-4 text-[#596066] shrink-0" /> : <ChevronUp className="w-4 h-4 text-[#596066] shrink-0" />}
+                </button>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setOrderCart({})}
-                  aria-label="Clear delivery order cart"
-                  className="ui-btn min-h-[42px] px-3 rounded-xl bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-xs font-semibold text-[#3C434A] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  data-testid="submit-supplier-order"
-                  disabled={cartSummary.totalCostCents > state.cashCents}
-                  onClick={handleSubmitDeliveryOrder}
-                  className="ui-btn focus-ring-light min-h-[42px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <ShoppingBag className="w-4 h-4" />
-                  Place Delivery Order
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderCart({});
+                      setCartDrawerOpen(false);
+                    }}
+                    aria-label="Clear delivery order cart"
+                    className="ui-btn min-h-[40px] px-3 rounded-xl bg-[#FDFBF6] border border-[#D8D0C2] hover:bg-[#ECE5D7] text-xs font-semibold text-[#3C434A] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="submit-supplier-order"
+                    disabled={cartSummary.totalCostCents > state.cashCents}
+                    onClick={() => {
+                      handleSubmitDeliveryOrder();
+                      setCartDrawerOpen(false);
+                    }}
+                    className="ui-btn focus-ring-light min-h-[40px] px-4 rounded-xl bg-[#183C34] hover:bg-[#122E28] disabled:opacity-45 text-[#F6F2EA] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                    Place Delivery Order
+                  </button>
+                </div>
               </div>
             </div>
           </div>
